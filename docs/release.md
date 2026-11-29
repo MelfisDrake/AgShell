@@ -51,7 +51,10 @@ visibility/remotes, отсутствие тега/release/чужого запу�
 После успеха дополнить generated body конкретными EN/RU notes из README, требованиями,
 ограничениями и immutable source URL; проверить nondraft/nonprerelease, tag commit,
 анонимно скачать оба assets и сверить их GitHub digests/sizes, payload и published smoke.
-При failure сначала изучить console/TRX/always artifact и фактическое состояние release;
+ZIP и setup хранятся в GitHub Releases без дублирования в Actions artifacts.
+Диагностика тестов release загружается только при failure и хранится 1 день;
+при отсутствии файлов upload пропускается.
+При failure сначала изучить console/TRX/diagnostic artifact и фактическое состояние release;
 повтор или замена опубликованных assets не должны происходить молча.
 
 Проверенный scope — экспериментальный Windows 11 x64 / 96 DPI. Windows 10, другие/mixed

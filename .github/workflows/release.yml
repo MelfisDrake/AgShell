@@ -42,16 +42,10 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: ./scripts/release.ps1 -Version $env:RELEASE_VERSION -Publish -Repository MelfisDrake/AgShell
       - name: Upload release test diagnostics
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: release-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: .build/release-diagnostics/
           if-no-files-found: ignore
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        with:
-          name: agshell-${{ inputs.version }}
-          path: |
-            dist/*.zip
-            dist/*-setup.exe
+          retention-days: 1
