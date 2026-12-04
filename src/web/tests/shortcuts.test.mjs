@@ -19,6 +19,7 @@ function harness(commands = []) {
   class Element { matches() { return true; } closest() { return null; } }
   const document = { activeElement: null, hasFocus: () => true, addEventListener: (kind, callback) => events.set(kind, callback) };
   const context = {
+    KeyboardEvent: class { constructor(type, init) { Object.assign(this, init); this.type = type; } },
     document, HTMLElement: Element, location: { hash: "" },
     crypto: { randomUUID: () => Math.random().toString() }, Date: { now: () => now },
     window: { addEventListener: (kind, callback) => events.set(kind, callback) },
@@ -33,7 +34,7 @@ function harness(commands = []) {
     },
     "./store": { currentState: () => state, uiActionsEnabled: () => allowed },
     "./actions": { actionAvailable: () => true, findAction: name => state.keymap.actions[name] ? { run: () => runs.push({ action: name }) } : null, quickActions: {} },
-    "./switcher": { switcherActive: () => false },
+    "./switcher": { handleSwitcherModifier: () => {}, switcherActive: () => false, stepSwitcher: shift => runs.push({ switcher: shift }) },
     "./terminals": { firingTerminal: () => firing },
   };
   function load(name) {
@@ -48,6 +49,20 @@ function harness(commands = []) {
   shortcuts.startShortcutMonitoring();
   return {
     runs, state, shortcuts, snapshots, timeline,
+    startNative: () => {
+      modules["./shortcuts"] = shortcuts;
+      modules["./overlays"] = {};
+      modules["./appearance"] = {};
+      modules["./i18n"] = {};
+      const storeSource = fs.readFileSync(new URL("../src/store.ts", import.meta.url), "utf8");
+      const ast = ts.createSourceFile("store.ts", storeSource, ts.ScriptTarget.Latest, true);
+      const gate = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "uiActionsEnabled");
+      const gateScope = { exports: {} };
+      vm.runInNewContext(ts.transpileModule(gate.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, gateScope);
+      modules["./store"].uiActionsEnabled = value => allowed && gateScope.exports.uiActionsEnabled(value);
+      Object.assign(state, { zoomed: false, dashboard: null, ask: null, pick: null });
+      load("toolbar").startToolbar(() => {}, () => {});
+    },
     settings: () => { context.location.hash = "#settings"; },
     quick: () => { context.location.hash = "#quick"; },
     firing: value => { firing = value; },
@@ -334,4 +349,49 @@ test("the first falsely repeated function shortcut after verified native release
   assert.equal(h.key("F8", { repeat: true }), true);
   h.up("F8");
   assert.equal(h.runs.length, 2);
+});
+
+
+const fixtureFolder = process.env.AGSHELL_TEST_FIXTURES;
+test("native caption adapter events reach the actual JS matcher, physical chords, repeat and release", { skip: !fixtureFolder }, () => {
+  const h = harness([custom("physical", [chord("KeyK", true)])]);
+  h.state.keymap.actions.toggle_fullscreen = [{ sequence: [chord("F11")] }];
+  h.state.keymap.actions.open_settings = [];
+  h.startNative();
+  const events = JSON.parse(fs.readFileSync(`${fixtureFolder}/native-shortcuts.json`, "utf8"));
+  events.forEach(h.host);
+  assert.deepEqual(h.runs.map(value => value.action ?? value.command), ["toggle_fullscreen", "open_settings", "runCustom"]);
+  assert.equal(h.runs.at(-1).name, "physical");
+  assert.equal(h.up("F11"), false);
+  assert.equal(h.up("KeyK"), false);
+  assert.equal(h.snapshots.at(-1).snapshot.consumed.length, 0);
+  assert.equal(h.snapshots.some(value => value.type === "toolbarKeyHandled"), false);
+});
+
+test("caption down respects actual modal gates and up clears ownership while gated", { skip: !fixtureFolder }, () => {
+  for (const modal of ["ask", "pick", "dashboard", "zoomed"]) {
+    const h = harness();
+    h.state.keymap.actions.toggle_fullscreen = [{ sequence: [chord("F11")] }];
+    h.startNative();
+    const [down, repeat, up] = JSON.parse(fs.readFileSync(`${fixtureFolder}/native-shortcuts.json`, "utf8"));
+    h.host(down);
+    h.state[modal] = modal === "zoomed" ? true : {};
+    h.host(repeat);
+    h.host(up);
+    h.host(down);
+    assert.equal(h.runs.length, 1);
+    assert.equal(h.up("F11"), false);
+  }
+});
+
+
+test("caption modified Enter and Tab use existing matcher and switcher without invoking native buttons", { skip: !fixtureFolder }, () => {
+  const h = harness([custom("enter", [{ ...chord("Enter", true), shift: true }])]);
+  h.startNative();
+  const events = JSON.parse(fs.readFileSync(`${fixtureFolder}/native-modified-buttons.json`, "utf8"));
+  events.forEach(h.host);
+  assert.equal(h.runs[0].name, "enter");
+  assert.equal(h.up("Enter"), false);
+  assert.equal(h.runs[1].switcher, false);
+  assert.equal(h.up("Tab"), false);
 });

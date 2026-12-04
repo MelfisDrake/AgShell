@@ -48,10 +48,8 @@ namespace AgShell.App
                 return;
             }
 
-            if (!closeAnswered && !Library.ShuttingDown && !Library.Terminating && model.AllSessions.Count() is int count and > 0)
+            if (!UserWindowClose.Allow(closeAnswered, Library.ShuttingDown, Library.Terminating, model.AllSessions.Count(), () => e.Cancel = true, AskClose))
             {
-                e.Cancel = true;
-                AskClose(count);
                 return;
             }
 

@@ -7,6 +7,7 @@ namespace AgShell.Protocol
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(ControlRequest))]
     [JsonSerializable(typeof(ControlResponse))]
+    [JsonSerializable(typeof(ControlWindowProjection))]
     [JsonSerializable(typeof(ControlEvent))]
     [JsonSerializable(typeof(ControlArgs))]
     [JsonSerializable(typeof(List<ControlPickItem>))]

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Windows;
 using AgShell.Core;
 using AgShell.Protocol;
@@ -11,6 +10,18 @@ namespace AgShell.App
         [STAThread]
         public static void Main(string[] args)
         {
+            StartupMode mode;
+            try
+            {
+                mode = StartupMode.Parse(Environment.GetEnvironmentVariable(StartupMode.EnvironmentVariable),
+                    Environment.GetEnvironmentVariable(ControlEndpoint.StateDirVariable), ControlEndpoint.StandardStateDirectory());
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine("agshell: " + ex.Message);
+                Environment.ExitCode = 1;
+                return;
+            }
 #if DEBUG
             // agterm's Debug isolation: in the environment before anything reads it, so shells, the live daemons and agshellctl
             // started from here inherit it too.
@@ -50,7 +61,14 @@ namespace AgShell.App
 
             if (claim == StateDirectoryClaim.HeldByAnother)
             {
-                if (dock ? !OpenPaths.SendDock(pipeName, args) : (directories.Count == 0 || !OpenPaths.Send(pipeName, directories)) && !ActivateRunningInstance())
+                if (mode.Isolated)
+                {
+                    Console.Error.WriteLine("agshell: isolated state directory is already in use; activation is disabled.");
+                    Environment.ExitCode = 1;
+                    return;
+                }
+
+                if (dock ? !OpenPaths.SendDock(pipeName, args) : !OpenPaths.Send(pipeName, directories))
                 {
                     // agterm's claimStateDirectory: a launch that reached nothing says so and fails.
                     Log.Error("agshellApp", "another instance is already running on " + stateDirectory + "; control it with agshellctl");
@@ -64,8 +82,21 @@ namespace AgShell.App
             // The window library quits the app when its last window closes.
             Application application = new Application();
             application.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            WindowLibrary.Start(application);
-            OpenPaths.Listen(pipeName, opened => WindowLibrary.Current.OpenDirectories(opened), WindowLibrary.Current.RunDock);
+            try
+            {
+                WindowLibrary.Start(application, mode);
+            }
+            catch (ArgumentException ex) when (mode.Isolated)
+            {
+                Console.Error.WriteLine("agshell: " + ex.Message);
+                Environment.ExitCode = 1;
+                return;
+            }
+            using IDisposable openPaths = OpenPaths.Listen(pipeName, opened =>
+            {
+                WindowLibrary.Current.OpenDirectories(opened);
+                WindowLibrary.Current.Active?.Raise();
+            }, WindowLibrary.Current.RunDock);
             WindowLibrary.Current.OpenDirectories(directories);
             application.Run();
         }
@@ -95,43 +126,5 @@ namespace AgShell.App
                 return true;
             }
         }
-
-        /// <summary>Brings the running instance's window forward; false when no such window was found.</summary>
-        private static bool ActivateRunningInstance()
-        {
-            using Process current = Process.GetCurrentProcess();
-            foreach (Process process in Process.GetProcessesByName(current.ProcessName))
-            {
-                using (process)
-                {
-                    IntPtr window = process.MainWindowHandle;
-                    if (process.Id == current.Id || window == IntPtr.Zero)
-                    {
-                        continue;
-                    }
-
-                    if (IsIconic(window))
-                    {
-                        ShowWindow(window, RestoreCommand);
-                    }
-
-                    SetForegroundWindow(window);
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private const int RestoreCommand = 9;
-
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr window);
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr window, int command);
-
-        [DllImport("user32.dll")]
-        private static extern bool IsIconic(IntPtr window);
     }
 }

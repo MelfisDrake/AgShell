@@ -23,6 +23,7 @@ namespace AgShell.App
                 Height = boundsBeforeFullscreen.Height;
                 WindowState = previous;
                 SetMenuBarFullscreen(false);
+                UpdateChromeGeometry();
                 PaintTitleBar();
                 PostState();
                 return;
@@ -42,6 +43,7 @@ namespace AgShell.App
             Height = monitor.Height / scale;
             SetMenuBarFullscreen(true);
             // agterm makes the window opaque in full screen and leaves the saved opacity alone.
+            UpdateChromeGeometry();
             PaintTitleBar();
             PostState();
         }

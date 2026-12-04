@@ -13,7 +13,7 @@ namespace AgShell.App
     /// One window as agterm keeps it: a bundle of workspaces with its own state file, which can be closed and opened again.
     /// The first window keeps the state.json agshell always had; later ones live under windows\.
     /// </summary>
-    internal sealed class WindowEntry
+    internal sealed class WindowEntry : IProjectionEntry
     {
         [JsonRequired]
         public Guid Id { get; set; } = Guid.NewGuid();
@@ -84,14 +84,22 @@ namespace AgShell.App
 
         public static WindowLibrary Current { get; private set; } = null!;
 
-        private WindowLibrary(string dataDirectory)
+        private WindowLibrary(string dataDirectory) : this(dataDirectory, () => new SystemAppearance())
         {
+        }
+
+        internal WindowLibrary(string dataDirectory, Func<SystemAppearance> createAppearance, StartupMode? mode = null, Action<SharedIntegration, Action>? invokeIntegration = null)
+        {
+            Integrations = new StartupIntegrations(mode ?? StartupMode.Normal, invokeIntegration);
+            Integrations.Mode.ValidateBinding(dataDirectory);
+            appearance = new Lazy<SystemAppearance>(createAppearance);
             DataDirectory = dataDirectory;
             PipeName = ControlEndpoint.PipeName(dataDirectory);
             // Read before anything is written: the first launch saves its session within a second.
             HadState = FirstRunWelcome.HasPriorState(dataDirectory);
             SettingsStore = new SettingsStore(Path.Combine(dataDirectory, "settings.json"));
             Settings = SettingsStore.Load();
+            Integrations.Mode.ValidateSettings(Settings);
             MoveConfigFromStateDirectory();
             indexPath = Path.Combine(dataDirectory, "windows.json");
             entries = LoadEntries();
@@ -134,13 +142,15 @@ namespace AgShell.App
             }
         }
 
+        internal StartupIntegrations Integrations { get; }
+
         public string DataDirectory { get; }
 
         /// <summary>
         /// The browser data every page shares. A separate state directory (a test instance) gets its own, so it never shares
         /// the main app's browser.
         /// </summary>
-        public string WebViewDataFolder => string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ControlEndpoint.StateDirVariable))
+        public string WebViewDataFolder => !Integrations.Mode.Isolated && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ControlEndpoint.StateDirVariable))
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agshell", "WebView2")
             : Path.Combine(DataDirectory, "WebView2");
 
@@ -240,7 +250,8 @@ namespace AgShell.App
         public ThemeCatalog ThemeCatalog => new ThemeCatalog(Path.Combine(ConfigFolder, ConfigPaths.ThemesFolder), Path.Combine(AppContext.BaseDirectory, "themes"));
 
         /// <summary>The Windows mode, Transparency effects and accent, watched once for every window.</summary>
-        public SystemAppearance Appearance { get; } = new SystemAppearance();
+        private readonly Lazy<SystemAppearance> appearance;
+        public SystemAppearance Appearance => appearance.Value;
 
         /// <summary>The app is quitting; the quick panel stops refusing to close.</summary>
         public bool ShuttingDown { get; private set; }
@@ -378,18 +389,26 @@ namespace AgShell.App
             }
         }
 
-        public static void Start(Application application)
+        internal void StartNotifications(Application application)
         {
-            WindowLibrary library = new WindowLibrary(ControlEndpoint.StateDirectory());
+            Integrations.Run(SharedIntegration.Notifications, () =>
+            {
+                CommunityToolkit.WinUI.Notifications.ToastNotificationManagerCompat.OnActivated += activation =>
+                    application.Dispatcher.BeginInvoke(() => OnBannerClicked(CommunityToolkit.WinUI.Notifications.ToastArguments.Parse(activation.Argument)));
+                LogNotificationSetting();
+            });
+        }
+
+        public static void Start(Application application, StartupMode mode)
+        {
+            WindowLibrary library = new WindowLibrary(ControlEndpoint.StateDirectory(), () => new SystemAppearance(), mode);
             Current = library;
             library.Hooks = new HookRunner(library.BaseEnvironment);
             library.Pacer.Drained += drained => Log.Debug("agshellApp", "launch spawn queue drained in " + drained.TotalMilliseconds.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + " ms");
             application.SessionEnding += (sender, args) => library.OnSessionEnding();
             library.Hooks.Failed += (line, reason) => library.NotifyApp("hook-failure:" + line.Kind + ":" + line.Command, Strings.T("Хук не сработал"), "on " + line.Kind + " " + line.Command + " (" + reason + ")");
             library.Events.Appended += library.Hooks.Dispatch;
-            CommunityToolkit.WinUI.Notifications.ToastNotificationManagerCompat.OnActivated += activation =>
-                application.Dispatcher.BeginInvoke(() => library.OnBannerClicked(CommunityToolkit.WinUI.Notifications.ToastArguments.Parse(activation.Argument)));
-            LogNotificationSetting();
+            library.StartNotifications(application);
             library.Quick = new QuickPanel(library);
             library.Quick.Changed += library.RaiseWindowsChanged;
             library.SettingsSaved += library.Quick.Refresh;
@@ -454,6 +473,11 @@ namespace AgShell.App
 
         /// <summary>A banner Windows does not take is logged under <paramref name="failure"/>, as agterm logs a refused request.</summary>
         internal void ShowBanner(string tag, string group, string title, string body, CommunityToolkit.WinUI.Notifications.ToastArguments? arguments, string failure, bool silent = false)
+        {
+            Integrations.Run(SharedIntegration.Notifications, () => ShowBannerCore(tag, group, title, body, arguments, failure, silent));
+        }
+
+        private void ShowBannerCore(string tag, string group, string title, string body, CommunityToolkit.WinUI.Notifications.ToastArguments? arguments, string failure, bool silent)
         {
             CommunityToolkit.WinUI.Notifications.ToastContentBuilder toast = new CommunityToolkit.WinUI.Notifications.ToastContentBuilder().AddText(title).AddText(body);
             foreach ((string key, string value) in arguments ?? new CommunityToolkit.WinUI.Notifications.ToastArguments())
@@ -712,12 +736,14 @@ namespace AgShell.App
         internal IReadOnlyList<RemoteMachine> RemoteMachines { get; private set; } = new List<RemoteMachine>();
 
         /// <summary>agterm's config directory: the chosen folder, else <see cref="DefaultConfigFolder"/>.</summary>
-        public string ConfigFolder => ConfigPaths.ConfigDirectory(Settings.ConfigDirectory, ConfigStateDirectory);
+        public string ConfigFolder => Integrations.Mode.Isolated
+            ? Integrations.Mode.ConfigDirectory(Settings.ConfigDirectory)
+            : ConfigPaths.ConfigDirectory(Settings.ConfigDirectory, ConfigStateDirectory);
 
         /// <summary>Where the config files live without a chosen folder: config in agterm's configStateDirectory.</summary>
         public string DefaultConfigFolder => ConfigPaths.ConfigDirectory(null, ConfigStateDirectory);
 
-        private string ConfigStateDirectory => DebugStateDirectory.ConfigDirectory(DataDirectory, ControlEndpoint.StandardStateDirectory());
+        private string ConfigStateDirectory => Integrations.Mode.Isolated ? DataDirectory : DebugStateDirectory.ConfigDirectory(DataDirectory, ControlEndpoint.StandardStateDirectory());
 
         /// <summary>
         /// Before the config got its own folder it lived in the state directory; that launch moves it once. The agshell-debug
@@ -936,6 +962,16 @@ namespace AgShell.App
 
         public bool SaveSettings()
         {
+            try
+            {
+                Integrations.Mode.ValidateSettings(Settings);
+            }
+            catch (ArgumentException ex)
+            {
+                Log.Notice("SettingsModel", ex.Message);
+                return false;
+            }
+
             if (!SettingsStore.Save(Settings))
             {
                 Log.Notice("SettingsModel", "could not save settings at " + SettingsStore.FilePath);
@@ -1088,7 +1124,12 @@ namespace AgShell.App
             }
         }
 
-        private void StartLive()
+        internal void StartLive()
+        {
+            Integrations.Run(SharedIntegration.Live, StartLiveCore);
+        }
+
+        private void StartLiveCore()
         {
             launchRestoreMode = Settings.EffectiveRestoreMode;
             RestoreDenylist = ReadDenylist();
@@ -1159,7 +1200,12 @@ namespace AgShell.App
 
 
         /// <summary>The keymap's global hotkey lives on a message-only window, so it outlasts any one of the windows.</summary>
-        private void StartHotkey()
+        internal void StartHotkey()
+        {
+            Integrations.Run(SharedIntegration.Hotkey, StartHotkeyCore);
+        }
+
+        private void StartHotkeyCore()
         {
             HwndSource source = new HwndSource(new HwndSourceParameters("agshell-hotkey") { ParentWindow = new IntPtr(-3), Width = 0, Height = 0 });
             hotkey = new GlobalHotkey(source);
@@ -1170,7 +1216,7 @@ namespace AgShell.App
         /// <summary>Registers the chord every window's keymap names; returns why it could not be, or null.</summary>
         public string? RegisterHotkey(KeyChord? chord)
         {
-            return hotkey?.Register(chord);
+            return Integrations.Run<string>(SharedIntegration.Hotkey, () => hotkey?.Register(chord));
         }
 
         /// <summary>The window holding a session, open or not loaded: only open windows are searched.</summary>
@@ -1195,7 +1241,14 @@ namespace AgShell.App
         /// The daemons this state directory's panes have, whatever the restore mode, as agterm's zmx client is there in any
         /// mode: those of the live launch, else one for list, prune, kill and screen alone.
         /// </summary>
-        internal LiveDaemons Daemons => Live ?? (idleDaemons ??= new LiveDaemons());
+        internal LiveDaemons Daemons
+        {
+            get
+            {
+                Integrations.RequireLive();
+                return Live ?? (idleDaemons ??= new LiveDaemons());
+            }
+        }
 
         private LiveDaemons? idleDaemons;
 
@@ -1277,6 +1330,7 @@ namespace AgShell.App
         private void Shutdown()
         {
             ShuttingDown = true;
+            if (appearance.IsValueCreated) appearance.Value.Dispose();
             modalCloseTimer?.Stop();
             TerminalInputSource.Shared.Stop();
             Quick.Dispose();

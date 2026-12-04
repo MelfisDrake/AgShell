@@ -89,13 +89,13 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\AgShell"; ValueType: string; V
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\AgShell\command"; ValueType: string; ValueName: ""; ValueData: """{app}\agshell.exe"" ""%1"""
 
 [Icons]
-Name: "{userprograms}\AgShell"; Filename: "{app}\agshell.exe"
-Name: "{userdesktop}\AgShell"; Filename: "{app}\agshell.exe"; Tasks: desktopicon
+Name: "{userprograms}\AgShell"; Filename: "{app}\agshell.exe"; Check: MissingShortcut('{userprograms}\AgShell.lnk')
+Name: "{userdesktop}\AgShell"; Filename: "{app}\agshell.exe"; Tasks: desktopicon; Check: MissingShortcut('{userdesktop}\AgShell.lnk')
 
 [Run]
 Filename: "{app}\agshellctl.exe"; Parameters: "install hooks"; Flags: runhidden; Tasks: hooks
 Filename: "{app}\agshellctl.exe"; Parameters: "install skill"; Flags: runhidden; Tasks: skill
-Filename: "{app}\agshell.exe"; Description: "{cm:LaunchProgram,AgShell}"; Flags: nowait postinstall skipifsilent
+Filename: "{userprograms}\AgShell.lnk"; Description: "{cm:LaunchProgram,AgShell}"; Flags: shellexec nowait postinstall skipifsilent
 
 [Code]
 const
@@ -104,6 +104,11 @@ const
   WebViewClient = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
 #include "rollback.iss"
+
+function MissingShortcut(Path: String): Boolean;
+begin
+  Result := not FileExists(ExpandConstant(Path));
+end;
 
 function WebViewInstalled: Boolean;
 var

@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [switch]$Publish,
     [switch]$NoAot,
+    [switch]$HeadlessTests,
     [string]$Repository
 )
 
@@ -46,10 +47,15 @@ Step 'building agshell-vt.dll'
 & (Join-Path $PSScriptRoot 'build-agshell-vt.ps1')
 
 Step 'running the tests'
+$testFilterArguments = @()
+if ($HeadlessTests) {
+    $testFilterArguments = @('--filter', 'FullyQualifiedName!~AgShell.App.Tests.NativePagesBridgeTests')
+    Write-Warning 'Headless tests: NativePagesBridgeTests (6 GUI cases) are excluded; this is not full runtime acceptance'
+}
 $diagnostics = Join-Path $root '.build\release-diagnostics'
 Remove-Item -Recurse -Force $diagnostics -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
-& dotnet test (Join-Path $root 'agshell.slnx') -c Release -v normal -nologo "-p:AgShellReleaseRuntimeVersion=$runtimeVersion" `
+& dotnet test (Join-Path $root 'agshell.slnx') -c Release -v normal -nologo "-p:AgShellReleaseRuntimeVersion=$runtimeVersion" @testFilterArguments `
     --logger 'console;verbosity=detailed' --logger trx --results-directory (Join-Path $diagnostics 'trx') `
     2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tests-console.log')
 $testExitCode = $LASTEXITCODE

@@ -13,7 +13,6 @@ namespace AgShell.App
         private const int CopyData = 0x004A;
         private static readonly IntPtr MessageOnly = new IntPtr(-3);
         private static readonly IntPtr Tag = new IntPtr(0x41475348);
-        private static HwndSource? listener;
 
         /// <summary>A jump list item's arguments, in place of directories.</summary>
         private static readonly IntPtr DockTag = new IntPtr(0x41475344);
@@ -22,10 +21,10 @@ namespace AgShell.App
         /// Starts listening; <paramref name="opened"/> gets each batch of directories and <paramref name="dock"/> each jump list
         /// item's arguments, on the app's thread.
         /// </summary>
-        public static void Listen(string pipeName, Action<IReadOnlyList<string>> opened, Action<IReadOnlyList<string>> dock)
+        public static IDisposable Listen(string pipeName, Action<IReadOnlyList<string>> opened, Action<IReadOnlyList<string>> dock)
         {
             HwndSourceParameters parameters = new HwndSourceParameters("AgShell.Open." + pipeName) { ParentWindow = MessageOnly, Width = 0, Height = 0, WindowStyle = 0 };
-            listener = new HwndSource(parameters);
+            HwndSource listener = new HwndSource(parameters);
             listener.AddHook((IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
             {
                 if (message == CopyData && Marshal.PtrToStructure<CopyDataStruct>(lParam) is { } data && (data.dwData == Tag || data.dwData == DockTag))
@@ -46,6 +45,7 @@ namespace AgShell.App
 
                 return IntPtr.Zero;
             });
+            return listener;
         }
 
         /// <summary>
@@ -82,7 +82,8 @@ namespace AgShell.App
                 try
                 {
                     Marshal.StructureToPtr(data, block, false);
-                    SendMessageTimeout(target, CopyData, IntPtr.Zero, block, 0x0002, 5000, out _);
+                    return SendMessageTimeout(target, CopyData, IntPtr.Zero, block, 0x0002, 5000, out IntPtr result) != IntPtr.Zero
+                        && result == new IntPtr(1);
                 }
                 finally
                 {
@@ -93,8 +94,6 @@ namespace AgShell.App
             {
                 Marshal.FreeHGlobal(text);
             }
-
-            return true;
         }
 
         [StructLayout(LayoutKind.Sequential)]

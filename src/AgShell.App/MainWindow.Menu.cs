@@ -36,6 +36,24 @@ namespace AgShell.App
         private Brush menuHighlight = Brushes.Transparent;
         private bool menuDark = true;
         private NativePoint menuPointer;
+        private bool menuRepaintQueued;
+
+        private void QueueMenuBarRepaint()
+        {
+            if (menuRepaintQueued) return;
+            menuRepaintQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+            {
+                menuRepaintQueued = false;
+                if (!IsLoaded || !IsVisible) return;
+                menuBarHost.InvalidateVisual();
+                foreach (UIElement header in menuBar.Children)
+                {
+                    header.InvalidateVisual();
+                    if (header is Border border && border.Child is UIElement child) child.InvalidateVisual();
+                }
+            });
+        }
 
         private List<ControlKeymapMenuItem>? MenuReadback()
         {

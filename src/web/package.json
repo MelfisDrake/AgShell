@@ -7,6 +7,7 @@
     "build": "node scripts/check-strings.mjs && tsc --noEmit && vite build",
     "check-strings": "node scripts/check-strings.mjs",
     "test:shortcuts": "node --test tests/shortcuts.test.mjs",
+    "test:osc": "node --test tests/osc-terminators.test.mjs",
     "test:store": "node --test tests/store.test.mjs",
     "test:clipboard-prompt": "node --test tests/clipboard-prompt.test.mjs",
     "test:picker": "node --test tests/picker.test.mjs"

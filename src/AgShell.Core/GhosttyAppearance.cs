@@ -2,7 +2,13 @@ using System.Globalization;
 
 namespace AgShell.Core
 {
-    public sealed record TerminalAppearance(IReadOnlyList<string> FontFamilies, double FontSize, string CursorStyle, double BackgroundOpacity);
+    public sealed record TerminalBackgroundView(double Opacity, bool Override);
+
+    public sealed record TerminalAppearance(IReadOnlyList<string> FontFamilies, double FontSize, string CursorStyle, double BackgroundOpacity)
+    {
+        public bool BackgroundOpacityOverride { get; init; }
+        public TerminalBackgroundView BackgroundView => new TerminalBackgroundView(BackgroundOpacity, BackgroundOpacityOverride);
+    }
 
     public sealed class GhosttyAppearance
     {
@@ -103,6 +109,7 @@ namespace AgShell.Core
             double size = AppModel.DefaultFontSize;
             string cursor = "block";
             double opacity = 1;
+            bool opacityOverride = false;
             Apply(direct);
             if (!string.IsNullOrEmpty(settings.FontFamily))
             {
@@ -122,10 +129,11 @@ namespace AgShell.Core
             if (settings.BackgroundOpacity < 1)
             {
                 opacity = 0;
+                opacityOverride = false;
             }
 
             Apply(included);
-            return new TerminalAppearance(families, size, cursor, opacity);
+            return new TerminalAppearance(families, size, cursor, opacity) { BackgroundOpacityOverride = opacityOverride };
 
             void Apply(IEnumerable<Entry> entries)
             {
@@ -140,7 +148,7 @@ namespace AgShell.Core
                             break;
                         case "font-size": size = reset ? AppModel.DefaultFontSize : Math.Max(1, double.Parse(entry.Value, CultureInfo.InvariantCulture)); break;
                         case "cursor-style": cursor = reset ? "block" : entry.Value; break;
-                        case "background-opacity": opacity = reset ? 1 : Math.Clamp(double.Parse(entry.Value, CultureInfo.InvariantCulture), 0, 1); break;
+                        case "background-opacity": opacityOverride = true; opacity = reset ? 1 : Math.Clamp(double.Parse(entry.Value, CultureInfo.InvariantCulture), 0, 1); break;
                     }
                 }
             }

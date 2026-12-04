@@ -331,7 +331,7 @@ namespace AgShell.App
                 SizeChanged += (sender, args) => hudFloat.Refresh();
                 StateChanged += (sender, args) => hudFloat.Refresh();
                 Closed += (sender, args) => hudFloat.Close();
-                nativePages.SetTheme(theme);
+                nativePages.SetTheme(CurrentTheme);
                 nativePages.BridgeRequest += OnPageRequest;
                 nativePages.CloseRequested += overlayId =>
                 {
@@ -2625,6 +2625,11 @@ namespace AgShell.App
 
         /// <summary>agterm's clearDelivered: a session seen takes its delivered banners out of the notification center.</summary>
         private void ClearDeliveredBanners(Guid sessionId)
+        {
+            Library.Integrations.Run(SharedIntegration.Notifications, () => ClearDeliveredBannersCore(sessionId));
+        }
+
+        private void ClearDeliveredBannersCore(Guid sessionId)
         {
             try
             {

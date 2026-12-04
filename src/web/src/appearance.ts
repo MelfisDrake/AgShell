@@ -28,8 +28,10 @@ function mix(top: string, base: string, amount: number): string {
   return "#" + a.map((c, i) => Math.round(c * amount + b[i] * (1 - amount)).toString(16).padStart(2, "0")).join("");
 }
 
-/** The opacity the window's background is painted with: below 1 only where Windows 11 has a backdrop to show. */
+/** Effective host policy; the separate Settings window always stays opaque. */
 export function backgroundOpacity(state: AppState): number {
+  if (state.settingsPage) return 1;
+  if (state.settings.effectiveBackgroundOpacity !== undefined) return state.settings.effectiveBackgroundOpacity;
   return state.settings.backdropSupported && !state.settings.transparencyOff && !state.settings.fullscreen && !state.settingsPage ? state.settings.backgroundOpacity : 1;
 }
 
@@ -57,6 +59,10 @@ export function terminalTheme(theme: ThemeView, opacity = 1): ITheme {
     selectionForeground: theme.selectionForeground ?? undefined,
     ...ansi,
   };
+}
+
+export function terminalSurface(shared: boolean, layered: boolean, rendererOpacity: number, translucent: boolean, solid: string): string {
+  return layered ? solid : shared && rendererOpacity === 0 ? "transparent" : rendererOpacity < 1 ? withOpacity(solid, rendererOpacity) : shared || !translucent ? solid : "";
 }
 
 let applied = "";
@@ -87,14 +93,16 @@ export function applyChrome(state: AppState): void {
   const opacity = backgroundOpacity(state);
   const vars: Record<string, string> = {
     "--terminal-bg": withOpacity(theme.background, opacity),
-    "--sidebar-bg": withOpacity(sidebar, opacity),
+    "--body-bg": state.settings.sharedBackground && !state.settingsPage ? "transparent" : withOpacity(theme.background, opacity),
+    "--terminal-solid-bg": theme.background,
+    "--sidebar-bg": state.settings.sharedBackground && !state.settingsPage ? `rgb(${shift >= 0 ? "0 0 0" : "255 255 255"} / ${Math.abs(shift) * opacity})` : withOpacity(sidebar, opacity),
     "--text": theme.foreground,
     "--muted": mix(theme.foreground, theme.background, 0.55),
     "--border": mix(theme.foreground, theme.background, 0.12),
     "--row-hover": mix(theme.foreground, sidebar, 0.07),
     "--panel-bg": theme.background,
-    // With a backdrop the page is see-through and each area paints its own translucent background once.
-    "--root-bg": opacity < 1 ? "transparent" : theme.background,
+    // The WPF root owns the common tint; Settings remains an opaque separate window.
+    "--root-bg": state.settings.sharedBackground && !state.settingsPage || opacity < 1 ? "transparent" : theme.background,
     "--row-selected": theme.selectionBackground ?? mix(theme.foreground, theme.background, 0.18),
     // agterm's sidebar selection pill: the theme's selection, at 0.55 in an inactive window; else the foreground at 0.13 / 0.07.
     "--sidebar-selected": theme.selectionBackground ?? `rgb(${channels(theme.foreground).join(" ")} / 0.13)`,

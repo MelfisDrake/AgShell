@@ -53,7 +53,8 @@ export function App() {
   const switcher = useSwitcher();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [popover, setPopover] = useState(false);
-  useEffect(() => startToolbar(setPopover), []);
+  const [captionFocus, setCaptionFocus] = useState(false);
+  useEffect(() => startToolbar(setPopover, setCaptionFocus), []);
   const closeMenu = useCallback(() => setMenu(null), []);
   const openMenu = useCallback((x: number, y: number, items: MenuItem[]) => setMenu({ x, y, items }), []);
   // agterm: the zoom layer and the dashboard both cover the sidebar.
@@ -198,7 +199,7 @@ export function App() {
           state={state}
           search={search}
           covered={modal || palette !== null || menu !== null || switcher !== null || popover}
-          focusTerminal={!modal && !(selectedSession && sessionAskHoldsKeys(state, selectedSession)) && editing === null && menu === null && palette === null && !popover && search?.key !== focusedKey}
+          focusTerminal={!captionFocus && !modal && !(selectedSession && sessionAskHoldsKeys(state, selectedSession)) && editing === null && menu === null && palette === null && !popover && search?.key !== focusedKey}
         />
       </div>
       {state.pick && <Picker key={state.pick.id} pick={state.pick} state={state} />}

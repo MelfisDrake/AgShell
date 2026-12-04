@@ -12,9 +12,22 @@ namespace AgShell.App
     /// This window as agterm's window commands see it: its entry in the library, its frame on the displays (in the
     /// window's own units, from the display's work area), and the frame states.
     /// </summary>
-    public partial class MainWindow
+    public partial class MainWindow : IProjectionOwner<WindowEntry>
     {
         internal WindowEntry Entry => entry;
+
+        WindowEntry IProjectionOwner<WindowEntry>.ProjectionEntry => entry;
+        bool IProjectionOwner<WindowEntry>.ProjectionAccess => Dispatcher == Application.Current.Dispatcher && Dispatcher.CheckAccess();
+        IntPtr IProjectionOwner<WindowEntry>.ProjectionHandle => new WindowInteropHelper(this).Handle;
+        AppModel IProjectionOwner<WindowEntry>.ProjectionModel => model;
+
+        ProjectionFlags IProjectionOwner<WindowEntry>.ReadProjectionFlags()
+        {
+            WindowState state = WindowState;
+            bool fullscreen = IsFullscreen;
+            return new ProjectionFlags(state == WindowState.Maximized && !fullscreen, state == WindowState.Minimized, fullscreen);
+        }
+
 
         /// <summary>This window's events, which the library folds into the app's one stream.</summary>
         internal ControlEventRing Events => model.Events;

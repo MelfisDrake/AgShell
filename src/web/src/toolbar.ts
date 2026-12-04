@@ -5,6 +5,7 @@ import { currentState, sessionName, switcherDetail, uiActionsEnabled } from "./s
 import { anyOverlayHidden, anyOverlayShown, hasHideableOverlay } from "./overlays";
 import { menuColors } from "./appearance";
 import { t } from "./i18n";
+import { handleSwitcherModifier } from "./switcher";
 
 export interface ToolbarItem {
   id: string;
@@ -80,17 +81,19 @@ export function postToolbar(state: AppState, suppressed: boolean): void {
   if (json !== last) { last = json; send(projection); }
 }
 
-export function startToolbar(setOpen: (value: boolean) => void): void {
+export function startToolbar(setOpen: (value: boolean) => void, setCaptionFocus: (value: boolean) => void): void {
   onHostMessage(message => {
-    if (message.type === "toolbarKey") {
+    if (message.type === "toolbarKey" || message.type === "captionKey") {
+      if (message.type === "captionKey") handleSwitcherModifier(message);
       const state = currentState();
-      if (!state || !uiActionsEnabled(state) || held) return;
+      if (message.kind === "keydown" && (!state || !uiActionsEnabled(state) || held)) return;
       const handled = handleAppShortcut(new KeyboardEvent(message.kind, message));
-      if (handled && message.kind === "keydown") send({ type: "toolbarKeyHandled", token: message.token });
+      if (handled && message.kind === "keydown" && message.type === "toolbarKey") send({ type: "toolbarKeyHandled", token: message.token });
       return;
     }
     if (message.type === "label") { const state = currentState(); if (state) postToolbar(state, held); }
     if (message.type === "toolbarPopover") setOpen(message.value);
+    if (message.type === "captionFocus") setCaptionFocus(message.value);
     if (message.type !== "toolbarAction") return;
     const state = currentState();
     if (!state) return;

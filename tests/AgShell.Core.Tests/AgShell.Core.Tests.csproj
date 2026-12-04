@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../../src/AgShell.App/WindowProjection.cs" Link="WindowProjection.cs" />
   </ItemGroup>
 
 </Project>

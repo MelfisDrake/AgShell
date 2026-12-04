@@ -283,7 +283,7 @@ export interface SettingsView {
   fontFamily: string | null;
   terminalFontFamilies: string[];
   terminalFontSize: number;
-  terminalBackgroundOpacity: number;
+  terminalBackground: { opacity: number; override: boolean };
   fontSize: number;
   /** null is no theme, the terminal's own colors (agterm's "default ghostty"). */
   theme: string | null;
@@ -335,6 +335,8 @@ export interface SettingsView {
   /** The stored size, null for the default. */
   quickTerminalSizeSetting: number | null;
   backgroundOpacity: number;
+  effectiveBackgroundOpacity?: number;
+  sharedBackground?: boolean;
   backgroundBlur: boolean;
   backdropSupported: boolean;
   /** Transparency effects are off in the Windows settings. */
@@ -442,6 +444,8 @@ export interface MenuColors {
 export type HostMessage =
   | { type: "toolbarKey"; token: number; kind: "keydown" | "keyup"; code: string; key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean }
   | { type: "toolbarPopover"; value: boolean }
+  | { type: "captionFocus"; value: boolean }
+  | { type: "captionKey"; kind: "keydown" | "keyup"; code: string; key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean }
   | { type: "toolbarAction"; id: string }
   | { type: "state"; state: AppState }
   | { type: "output"; sessionId: string; pane: Pane; data: string }

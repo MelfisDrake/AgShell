@@ -225,6 +225,7 @@ function pruneSearches(state: AppState): void {
     const session = sessions.get(sessionId);
     const pane = search.key.split(":")[1];
     if (!session || (pane === "right" && !session.hasSplit) || (pane === "scratch" && !session.scratchShown)) {
+      clearSearch(search.key);
       searches.delete(sessionId);
       reportSearch(search.key, null);
     }

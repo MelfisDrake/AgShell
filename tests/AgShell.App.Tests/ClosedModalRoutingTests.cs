@@ -17,7 +17,7 @@ namespace AgShell.App.Tests
         public async Task PollAndCancelAfterCloseStayScopedToTheOwningWindow(string family)
         {
             Directory.CreateDirectory(directory);
-            WindowLibrary library = (WindowLibrary)Activator.CreateInstance(typeof(WindowLibrary), BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { directory }, null)!;
+            WindowLibrary library = new WindowLibrary(directory, () => throw new InvalidOperationException("Headless modal routing must not observe Windows appearance"));
             List<WindowEntry> entries = (List<WindowEntry>)typeof(WindowLibrary).GetField("entries", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(library)!;
             WindowEntry owner = new WindowEntry { Open = false };
             WindowEntry other = new WindowEntry { Open = false };

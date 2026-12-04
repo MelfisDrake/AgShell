@@ -6,18 +6,20 @@ A Windows terminal built for working with several coding agents at once: session
 
 AgShell is an independent Windows implementation in C# based on the model and command conventions of [umputun/agterm](https://github.com/umputun/agterm) (macOS, MIT), with selected adapted components, scripts and tests. AgShell is a separate project and name; it is not affiliated with or endorsed by agterm. See [third-party notices](THIRD-PARTY-NOTICES.md) for attribution.
 
-**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version [0.5.1](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.1) is the first public binary release. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
+**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version [0.5.2](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.2) is the current release; 0.5.1 was the first public binary release. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
 
 ## Installation
 
 Technical prerequisites: Windows x64 with ConPTY (Windows 10 1809+ API baseline), and the Microsoft Edge WebView2 Runtime. This is a technical baseline, not a Windows 10 support claim. The distributed self-contained build does not require a separate .NET SDK; building from source requires .NET SDK 10 and Node.js LTS.
 
-- **Installer** `agshell-0.5.1-setup.exe` is available on the [Releases page](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.1). Installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
-- **Portable** `agshell-0.5.1-win-x64.zip`: unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
+- **Installer** `agshell-0.5.2-setup.exe` is available on the [Releases page](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.2). Installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
+- **Portable** `agshell-0.5.2-win-x64.zip`: unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
 
 When upgrading from published 0.3.0, save your work and back up your state. Close the old windows before explicitly stopping their shared `agshell.exe --host`; the installer cannot reliably replace the running legacy host. Its live processes do not transfer to 0.4.0. See the [live restoration notes](docs/agshellctl.md) for the preserved legacy pane ids.
 
 Published 0.4.0 can remove web/themes before refusing to replace a busy file; close AgShell before rerunning that installer. The 0.4.1 installer fix restores the previous installation files after an ordinary refusal or cancellation and still removes outdated web/themes files on a successful upgrade. It needs temporary space for a copy of the existing installation. If restoration cannot finish, Setup reports the retained backup's location.
+
+Current sources preserve existing Start Menu and desktop shortcuts during upgrades, including their target, arguments and chosen profile launcher. The post-install launch uses the Start Menu shortcut too; an already pinned shortcut is left untouched. New shortcuts still point to the installed executable. Custom routes must continue to reference the installation being updated; Setup does not infer a profile from running processes or repair missing custom launchers. A repeated executable launch addresses only its own `AGSHELL_STATE_DIR` (the default profile when unset), and fails if that profile is occupied but cannot receive the request. The actual 0.5.1→0.5.2 upgrade and the limits of shortcut verification are described below.
 
 The skill can also be installed as a plugin from this repository (use only one of the two ways, otherwise it is unclear which copy the agent picks up):
 
@@ -45,6 +47,24 @@ Windows 10, other or mixed DPI, IME, accessibility, text scaling, high contrast,
 
 Known Codex limitation (also documented by agterm): the shared app-server can run status hooks with another tab's environment. AgShell has no automatic Codex conversation-to-pane mapping. In WSL, a stale `WSL_INTEROP` can also prevent the Windows hook adapter from starting. For interactive sessions, use `codex --no-daemon`, or `codex-proxy --no-daemon` if that is your existing launcher. This is a workaround: that conversation cannot be controlled through the shared server from Codex desktop/mobile. The flag does not disable your launcher's network proxy. It affects new launches; keep the existing shared server and its sessions running. See [agent hooks](docs/agshellctl.md#hooks-and-the-skill).
 
+## 0.5.2 release
+
+Compared with 0.5.1:
+
+- WPF caption buttons share the window background tint and alpha. Caption shortcut handling, Acrylic initialization and Hidden-mode native frame painting are corrected.
+- Floating terminal overlays paint an opaque backing without showing the panes underneath; closing an overlay or split preserves the remaining pane state.
+- SearchAddon cleanup covers hidden scratch search, and OSC terminator tracking follows xterm parsing.
+- Upgrades preserve existing Start Menu and desktop shortcut targets, arguments and profile launchers. Post-install launch follows the saved Start Menu route; repeated launches activate their own state directory.
+- An explicit isolated test startup mode and read-only `window projection` command support diagnostics.
+
+The selected Windows 11 x64 / 96 DPI checks cover representative caption, theme/alpha/blur, pane/overlay, keyboard focus and light/dark text states. Some unchanged appearance and pane results are reused from the preceding build; this is not a complete graphics or accessibility matrix. Narrator, IME, high contrast/text scaling and other OS/DPI/GPU/monitor configurations remain unverified.
+
+An actual 0.5.1→0.5.2 upgrade preserved the observed 22 daemon/Windows WSL PTY process pairs, saved shortcut bytes and profile launcher, and the Start Menu route reused the same GUI. The existing taskbar pin click was reported by the user but was not instrumentally recorded; complete Explorer pin/cache behavior and survival of every shell are not guaranteed. Replacing the Event Log DLL required a separate administrator-approved registration to restore service read access.
+
+The packages are unsigned. Windows Defender removed the inner Inno Setup process on the first upgrade attempt with `Behavior:Win32/SuspClickFix.G2`; a separately approved second attempt with the same setup succeeded. The cause is unproven, and a false positive has not been established. Do not disable protection to install. SmartScreen may also warn about an unknown publisher.
+
+Release ZIP and setup are built and published by the GitHub release workflow from the committed public source. The locally tested build has the same product source; its binary hashes and ProductVersion describe that local build and are not the hashes or version provenance of the GitHub artifacts. Verify the published artifact digests after the workflow finishes. The included .NET runtime remains 10.0.14.
+
 ## 0.5.1 release
 
 Compared with the previously installed 0.5.0:
@@ -68,10 +88,16 @@ Use [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports and small contributions, 
 - [docs/decisions/](docs/decisions/) — decisions taken and why (in Russian)
 - [AGENTS.md](AGENTS.md) — rules for agents and developers (in Russian)
 
-The shared title bar uses a native WindowChrome frame with workspace/session/window identity and the toolbar actions: recent sessions, attention, scratch, split, overlays, dashboard, Quick Terminal and custom commands. Recent, attention and custom commands open themed keyboard-accessible popovers. Normal and compact keep system caption buttons; Hidden keeps a thin drag strip (native top frame plus 3 DIP in a normal window). Interface visibility settings and existing menu, API and keymap actions still apply.
+The shared title bar uses a native WindowChrome frame with workspace/session/window identity and the toolbar actions: recent sessions, attention, scratch, split, overlays, dashboard, Quick Terminal and custom commands. Recent, attention and custom commands open themed keyboard-accessible popovers. In current sources, normal and compact use WPF minimize, maximize/restore and close buttons with the shared background tint; Hidden keeps a thin drag strip (native top frame plus 3 DIP in a normal window). Interface visibility settings and existing menu, API and keymap actions still apply. Caption Close retains the user confirmation.
+
+The 0.5.2 checks and their limits are described in the release section above. They cover selected states on one Windows 11 x64 system at 96 DPI; no complete caption, accessibility or graphics matrix is claimed.
 
 ## License
 
 Own contributions: [MIT](LICENSE), Copyright (c) 2026 MelfisDrake. Upstream copyrights and license terms remain in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), including the adapted agterm icon. No Microsoft or upstream endorsement is claimed.
 
 Before a first source build, prepare the native VT with `scripts/build-agshell-vt.ps1` using the pinned Zig version; then run `dotnet build agshell.slnx` and `dotnet test agshell.slnx`. See [build prerequisites](docs/release.md).
+
+For a separate test process, set `AGSHELL_ISOLATED=1` together with an explicit absolute `AGSHELL_STATE_DIR`. The directory must be separate from the normal `%APPDATA%\agshell` and `%APPDATA%\agshell-debug` roots (including their ancestors and descendants). Other flag values, including an empty value, are rejected; unset the variable for normal startup. `AGSHELL_STATE_DIR` alone retains normal behavior. The mode disables live startup/recovery/prune and `live.*` commands, JumpList, toast registration/display/removal, and global hotkeys; additional windows in the process share the policy. Settings requesting `restoreMode=live/rerun` or `configDirectory` outside its own state are rejected without saving; config defaults to its own `config` subfolder. An occupied state directory never activates another window.
+
+This is not a sandbox: use a fresh owned directory and preflighted synthetic state/config without external references, includes, or user profiles. Path checks are lexical and do not investigate filesystem aliases. The mode permits ordinary appearance/monitor reads, system diagnostics, WSL discovery, and its own shell/WebView2 children. Child processes may inherit the environment variable; the app does not change the user's global environment. GUI execution requires separate preparation and consent.

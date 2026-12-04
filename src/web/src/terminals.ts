@@ -6,7 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { AppState, BackgroundView, command, KeyStroke, Pane, send } from "./bridge";
 import { encodeKey, KittyFlagStack, refreshKeyboardLayout } from "./kittyKeyboard";
 import { OscTerminators } from "./oscTerminators";
-import { backgroundOpacity, terminalTheme, withOpacity as colorWithOpacity } from "./appearance";
+import { backgroundOpacity, terminalTheme, terminalSurface } from "./appearance";
 import { handleAppShortcut } from "./shortcuts";
 import { currentState } from "./store";
 
@@ -27,6 +27,7 @@ interface Entry {
   results: SearchResults;
   /** A background of its own, for overlays opened with one; null follows the theme. */
   ownBackground: string | null;
+  floating: boolean;
   /** agterm's session background: a solid color, or an image or text drawn behind a transparent grid. */
   backdrop: BackgroundView | null;
   /** Ghostty's mode 5522: a paste from the clipboard becomes a Kitty clipboard paste event. */
@@ -176,6 +177,7 @@ let altClickMovesCursor = false;
 let scrollback = 10000;
 let scrollSensitivity = 1;
 let translucent = false;
+let sharedBackground = false;
 let windowOpacity = 1;
 let rendererOpacity = 1;
 let solidBackground = "#1b1a18";
@@ -185,7 +187,7 @@ let appearanceKey = "";
 export function applyTerminalAppearance(state: AppState): void {
   const { settings } = state;
   const opacity = backgroundOpacity(state);
-  const key = JSON.stringify([state.theme, settings.terminalFontFamilies, settings.terminalBackgroundOpacity, settings.cursorStyle, settings.cursorBlink, settings.cursorBlinkSetting, opacity, settings.mouseScrollMultiplier, settings.cursorClickToMove, settings.scrollback]);
+  const key = JSON.stringify([state.theme, settings.terminalFontFamilies, settings.terminalBackground, settings.cursorStyle, settings.cursorBlink, settings.cursorBlinkSetting, opacity, settings.sharedBackground, settings.mouseScrollMultiplier, settings.cursorClickToMove, settings.scrollback]);
   rightClickPaste = settings.rightClickPaste;
   autoHideSidebar = settings.autoHideSidebarInactiveWindows;
   copyOnSelect = settings.copyOnSelect;
@@ -208,7 +210,8 @@ export function applyTerminalAppearance(state: AppState): void {
     return;
   }
   appearanceKey = key;
-  rendererOpacity = settings.terminalBackgroundOpacity;
+  sharedBackground = settings.sharedBackground === true && !state.settingsPage;
+  rendererOpacity = sharedBackground && !settings.terminalBackground.override ? 0 : settings.terminalBackground.opacity;
   // Compose the default background once in CSS; WebGL blends partial canvas alpha incorrectly.
   theme = terminalTheme(state.theme, rendererOpacity < 1 ? 0 : 1);
   solidBackground = state.theme.background;
@@ -253,9 +256,9 @@ function paint(entry: Entry, themeChanged = false): void {
   if (themeChanged || entry.term.options.theme?.background !== background) {
     entry.term.options.theme = { ...theme, background, ...(hollowCursor && !entry.cursorOverride ? { cursor: "#00000000" } : {}) };
   }
-  entry.element.style.background = color ?? (layered ? solidBackground : rendererOpacity < 1 ? colorWithOpacity(solidBackground, rendererOpacity) : !translucent ? solidBackground : "");
+  entry.element.style.background = color ?? (entry.floating ? solidBackground : terminalSurface(sharedBackground, layered, rendererOpacity, translucent, solidBackground));
   entry.element.classList.toggle("renderer-translucent", rendererOpacity < 1);
-  const transparent = translucent || layered || rendererOpacity < 1;
+  const transparent = sharedBackground || translucent || layered || rendererOpacity < 1;
   if (entry.term.options.allowTransparency !== transparent) {
     entry.term.options.allowTransparency = transparent;
     // The WebGL renderer takes transparency in when it is created, so a visible terminal gets a fresh one.
@@ -590,7 +593,7 @@ export function ensureTerminal(sessionId: string, pane: Pane): HTMLDivElement {
     cursorStyle,
     cursorBlink,
     scrollSensitivity,
-    allowTransparency: translucent || rendererOpacity < 1,
+    allowTransparency: sharedBackground || translucent || rendererOpacity < 1,
     scrollback,
     altClickMovesCursor,
     // The search addon highlights matches through decorations, which are still a proposed API.
@@ -614,7 +617,7 @@ export function ensureTerminal(sessionId: string, pane: Pane): HTMLDivElement {
   term.loadAddon(fit);
   const search = new SearchAddon();
   term.loadAddon(search);
-  const entry: Entry = { sessionId, pane, term, fit, element, webgl: null, attached: false, search, results: { index: -1, count: 0 }, ownBackground: null, backdrop: null, pasteEvents: false, stroke: null, composing: false, compositionStart: 0, programBackground: null, colorSchemeReports: false, kittyMain: new KittyFlagStack(), kittyAlt: new KittyFlagStack(), kittyHandled: false, kittyClipboardEnds: new OscTerminators(5522), cursorOverride: false, cursorHidden: false, cursorBlinkOverride: null };
+  const entry: Entry = { sessionId, pane, term, fit, element, webgl: null, attached: false, search, results: { index: -1, count: 0 }, ownBackground: null, floating: false, backdrop: null, pasteEvents: false, stroke: null, composing: false, compositionStart: 0, programBackground: null, colorSchemeReports: false, kittyMain: new KittyFlagStack(), kittyAlt: new KittyFlagStack(), kittyHandled: false, kittyClipboardEnds: new OscTerminators(5522), cursorOverride: false, cursorHidden: false, cursorBlinkOverride: null };
   term.onRender(() => renderHollowCursor(entry));
   term.onScroll(() => renderHollowCursor(entry));
   term.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
@@ -1185,15 +1188,16 @@ export function readSelection(key: string): string | null {
   return entries.get(key)?.term.getSelection() ?? null;
 }
 
-export function setBackground(key: string, color: string | null): void {
+export function setBackground(key: string, color: string | null, floating = false): void {
   const entry = entries.get(key);
   if (!entry) {
     return;
   }
-  if (entry.ownBackground === color) {
+  if (entry.ownBackground === color && entry.floating === floating) {
     return;
   }
   entry.ownBackground = color;
+  entry.floating = floating;
   paint(entry);
 }
 

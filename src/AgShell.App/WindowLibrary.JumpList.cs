@@ -22,6 +22,11 @@ namespace AgShell.App
 
         internal void ScheduleJumpList()
         {
+            Integrations.Run(SharedIntegration.JumpList, QueueJumpList);
+        }
+
+        private void QueueJumpList()
+        {
             if (jumpListQueued)
             {
                 return;
@@ -31,7 +36,7 @@ namespace AgShell.App
             Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
                 jumpListQueued = false;
-                RefreshJumpList();
+                Integrations.Run(SharedIntegration.JumpList, RefreshJumpList);
             });
         }
 

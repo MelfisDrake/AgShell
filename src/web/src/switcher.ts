@@ -97,21 +97,16 @@ export function endSwitcherHold(): void {
 /** The keys whose press or release is a modifier change: agterm's flagsChanged. */
 const modifierKeys = new Set(["Control", "Shift", "Alt", "Meta", "CapsLock"]);
 
+export function handleSwitcherModifier(event: Pick<KeyboardEvent, "key" | "ctrlKey">): void {
+  if (!current || !modifierKeys.has(event.key)) return;
+  if (!canSwitch()) cancelSwitcher();
+  else if (!event.ctrlKey) commitSwitcher();
+}
+
 export function startSwitcherListeners(): void {
-  // As agterm's flags monitor: a modifier change ends the walk once Ctrl is up, and the window losing focus leaves
-  // the switcher open until the next one.
-  const onModifier = (event: KeyboardEvent) => {
-    if (!current || !modifierKeys.has(event.key)) {
-      return;
-    }
-    if (!canSwitch()) {
-      cancelSwitcher();
-    } else if (!event.ctrlKey) {
-      commitSwitcher();
-    }
-  };
-  window.addEventListener("keydown", onModifier, true);
-  window.addEventListener("keyup", onModifier, true);
+  // As agterm's flags monitor, losing window focus waits for the next modifier change.
+  window.addEventListener("keydown", handleSwitcherModifier, true);
+  window.addEventListener("keyup", handleSwitcherModifier, true);
   // As agterm's, a dashboard opening over the window takes the keyboard from an open switcher.
   subscribe(() => {
     if (current && currentState()?.dashboard) {

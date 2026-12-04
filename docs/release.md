@@ -1,5 +1,26 @@
 # Сборка и публикация релиза
 
+## Выпуск 0.5.2
+
+Используется существующий GitHub workflow `release`, запущенный вручную на проверенном
+public main с `version=0.5.2`. Он вызывает штатный `scripts/release.ps1 -Publish`,
+собирает ZIP/setup, создаёт тег и публикует release. Вручную создавать тег/release
+и загружать прежний локальный комплект не нужно.
+
+Подготовленный source совпадает с продуктовым source локально проверенной 0.5.2;
+отличаются только релизные документы. GitHub соберёт новые bytes из чистого commit:
+после workflow проверяются его точный source SHA, tag commit, версии/runtime/AOT,
+лицензии и digests новых assets. Хэши и ProductVersion прежней локальной сборки
+не подставляются вместо provenance GitHub.
+
+Реальное локальное обновление 0.5.1→0.5.2 и представительские current-host проверки
+описаны в README EN/RU с ограничениями покрытия. Они не являются проверкой новых
+бинарных bytes GitHub. При первой установке Defender удалил inner Inno Setup;
+повтор тем же setup прошёл, false positive не доказан. Сборки unsigned. Новая
+установка/GUI-проверка не запускаются автоматически при подготовке публикации.
+
+## Сборка и проверки
+
 Первый публичный бинарный выпуск — [0.5.1](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.1).
 Конкретные изменения относительно прежней 0.5.0 описаны в README.md / README.ru.md:
 MIT собственных вкладов, полная атрибуция source/distributions/отдельных hooks и skills,
@@ -16,7 +37,7 @@ Zig версии, закреплённой build-скриптом; для Native
 scripts/build-agshell-vt.ps1
 dotnet build agshell.slnx
 dotnet test agshell.slnx
-scripts/release.ps1 0.5.1
+scripts/release.ps1 0.5.2
 ```
 
 Последняя команда из чистого source собирает локальные ZIP/setup с VT, Native AOT,
@@ -27,6 +48,15 @@ Directory.Build.targets адресно задаёт runtime/host/AOT/linker pack
 reference сохраняет свою версию. SDK и прямые PackageReference этим не обновляются. Без Inno локальный скрипт предупреждает
 о пропущенном setup; такой неполный комплект не считается готовым выпуском.
 Не использовать -NoAot для окончательной поставки.
+
+Полный `dotnet test` включает шесть GUI cases `AgShell.App.Tests.NativePagesBridgeTests`
+(два partial source-файла): они показывают WPF/WebView2 окно, хотя не активируют его
+и не добавляют в taskbar. Перед полным запуском нужно разрешение GUI. Для подготовки
+без GUI использовать `scripts/release.ps1 0.5.2 -HeadlessTests`: только эти cases
+исключаются явным VSTest filter, остальные этапы/payload/AOT/installer не меняются.
+Такой результат не равен полному runtime smoke; исключённые cases и запрет запуска
+portable/setup указываются в отчёте. Параметр не разрешает установку или публикацию.
+
 
 Перед сборкой сохранить прежний dist вне репозитория вместе с полным manifest/hashes.
 Проверить root LICENSE, THIRD-PARTY-NOTICES.md и все тексты licenses/ в конечном ZIP,
@@ -44,7 +74,7 @@ reference сохраняет свою версию. SDK и прямые PackageR
 
 Публичный репозиторий: https://github.com/MelfisDrake/AgShell.
 Приватные сообщения об уязвимостях — по SECURITY.md. Штатный workflow release запускается
-вручную с version=0.5.1 на проверенном main и передаёт `-Repository MelfisDrake/AgShell` явно.
+вручную с version=0.5.2 на проверенном main и передаёт `-Repository MelfisDrake/AgShell` явно.
 Локальный `-Publish` также требует явный Repository. Перед запуском проверить repository ID,
 visibility/remotes, отсутствие тега/release/чужого запуска, чистый pushed main и exact-head CI.
 Во время workflow не двигать main: скрипт создаёт release с target main.

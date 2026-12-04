@@ -254,9 +254,10 @@ export function TerminalPane({ state, search, focusTerminal, covered }: Props) {
         );
         element.style.setProperty("--mute-color", ownOverlay ? (ownOverlay.backgroundColor ?? "var(--terminal-bg)") : washColor(session, paneOf));
         element.classList.toggle("overlay", pane === "overlay" || pane === "overlay-left" || pane === "overlay-right");
-        element.classList.toggle("floating", pane === "overlay" && session.overlay?.sizePercent != null);
+        const floating = pane === "overlay" && session.overlay?.sizePercent != null;
+        element.classList.toggle("floating", floating);
         const overlayView = pane === "overlay" ? session.overlay : pane === "overlay-left" ? session.paneOverlays.left : pane === "overlay-right" ? session.paneOverlays.right : null;
-        setBackground(key, overlayView?.backgroundColor ?? null);
+        setBackground(key, overlayView?.backgroundColor ?? null, floating);
         if (rect || dashboardRect) {
           visible.add(key);
         }

@@ -1590,6 +1590,20 @@ namespace AgShell.Protocol
         public int Column { get; init; }
     }
 
+    public sealed record ControlWindowProjection
+    {
+        public required int SchemaVersion { get; init; }
+        public required string WindowId { get; init; }
+        public required bool Open { get; init; }
+        public required string OwnerHwnd { get; init; }
+        public required int RegistryRowCount { get; init; }
+        public required int WorkspaceCount { get; init; }
+        public required int SessionCount { get; init; }
+        public required bool Zoomed { get; init; }
+        public required bool Minimized { get; init; }
+        public required bool Fullscreen { get; init; }
+    }
+
     public sealed record ControlResult
     {
         public ControlRestartReceipt? Restart { get; init; }
@@ -1623,6 +1637,8 @@ namespace AgShell.Protocol
         public string? Pane { get; init; }
 
         public List<ControlWindowNode>? Windows { get; init; }
+
+        public ControlWindowProjection? WindowProjection { get; init; }
 
         /// <summary>live tree: what a machine offers to attach, as agterm's zmx tree.</summary>
         public ControlRemoteTree? Remote { get; init; }

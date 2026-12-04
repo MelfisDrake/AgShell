@@ -268,6 +268,7 @@ namespace AgShell.App
         /// <summary>agterm: a command's answer and the cached window list come from the same turn, so the cache never lags it.</summary>
         private async Task<ControlResponse> HandleAndCacheAsync(ControlRequest request)
         {
+            if (request.Cmd == "window.projection") return WindowCommand(request);
             ControlResponse response = await HandleAsync(TrimWindow(request), request);
             RefreshWindowCache();
             return response;
@@ -310,6 +311,9 @@ namespace AgShell.App
 
         private async Task<ControlResponse> HandleAsync(ControlRequest request, ControlRequest? replyRequest = null)
         {
+            if (Integrations.Mode.Isolated && request.Cmd.StartsWith("live.", StringComparison.Ordinal))
+                return Fail("live commands are unavailable with AGSHELL_ISOLATED=1");
+
             if (ControlDispatcher.HooksRefusal(request) is string hooksRefused)
             {
                 return Fail(hooksRefused);
@@ -898,6 +902,13 @@ namespace AgShell.App
 
         private ControlResponse WindowCommand(ControlRequest request, ControlRequest? replyRequest = null)
         {
+            if (request.Cmd == "window.projection")
+            {
+                if (!Application.Current.Dispatcher.CheckAccess())
+                    return Fail("window.projection requires the owner dispatcher");
+                return WindowProjection.Read(request, entries, open);
+            }
+
             ControlArgs args = request.Args ?? new ControlArgs();
             if (request.Cmd == "window.new")
             {

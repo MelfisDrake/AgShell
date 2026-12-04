@@ -54,7 +54,7 @@ namespace AgShell.App
             string? name = previewing ? previewTheme : Themes.ActiveName(settings, systemDark, Library.Ghostty.Theme);
             theme = name is null ? Themes.BuiltIn : themes.Find(name, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)).Theme ?? Themes.BuiltIn;
             PaintTitleBar();
-            nativePages?.SetTheme(theme);
+            nativePages?.SetTheme(CurrentTheme);
             if (Library.Active == this)
             {
                 Library.SettingsWindow.Refresh();
@@ -66,10 +66,14 @@ namespace AgShell.App
         /// Transparency, the Windows way: with them off the window is opaque in the theme's color, and the opacity the
         /// settings keep is left as it is for when they come back on.
         /// </summary>
-        private bool BackdropSupported => Environment.OSVersion.Version.Build >= 22621 && systemTransparency;
+        private bool compositionUnavailable;
+        private readonly WindowBackdropRendering backdropRendering = new WindowBackdropRendering();
+        private WindowChromeAppearance ChromeAppearance => WindowChromeAppearance.Resolve(settings.EffectiveBackgroundOpacity,
+            settings.BackgroundBlur == true, Environment.OSVersion.Version.Build >= 22621 && !compositionUnavailable,
+            systemTransparency, stateBeforeFullscreen is not null, Library.Appearance.HighContrast);
 
         /// <summary>agterm's window opacity: below 1 with a backdrop to show, and opaque in full screen.</summary>
-        private bool Translucent => BackdropSupported && settings.EffectiveBackgroundOpacity < 1 && stateBeforeFullscreen is null;
+        private bool Translucent => ChromeAppearance.Opacity < 1;
 
         private void OnSystemAppearanceChanged()
         {
@@ -86,42 +90,106 @@ namespace AgShell.App
                 return;
             }
 
-            int dark = theme.IsDark ? 1 : 0;
+            TerminalTheme presentation = CurrentTheme;
+            int dark = presentation.IsDark ? 1 : 0;
             DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int));
             // agterm's title bar is part of the translucent surface: a see-through window leaves the caption to the backdrop.
-            int caption = Translucent ? unchecked((int)0xFFFFFFFF) : ColorRef(theme.Background);
+            int caption = Translucent ? unchecked((int)0xFFFFFFFF) : ColorRef(presentation.Background);
             DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
-            int text = ColorRef(theme.Foreground);
+            int text = ColorRef(presentation.Foreground);
             DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
-            System.Windows.Media.Color background = (System.Windows.Media.Color)ColorConverter.ConvertFromString(theme.Background);
-            ApplyBackdrop(handle, background);
+            System.Windows.Media.Color background = (System.Windows.Media.Color)ColorConverter.ConvertFromString(presentation.Background);
             PaintChrome();
+            PaintNativeTopFrame(handle);
+            ApplyBackdrop(handle, background);
+            QueueMenuBarRepaint();
         }
 
-        /// <summary>
-        /// agterm's background opacity, the Windows 11 way: the window turns transparent over the system backdrop (Mica,
-        /// or Acrylic for blur), and the page paints the theme's colors with the chosen opacity on top. Older Windows has no
-        /// backdrop, so the window stays opaque there.
-        /// </summary>
         private void ApplyBackdrop(IntPtr handle, System.Windows.Media.Color background)
         {
-            bool translucent = Translucent;
+            WindowChromeAppearance appearance = ChromeAppearance;
+            bool renderingReady = UpdateBackdropRendering(handle, appearance.Blur);
             HwndSource? source = HwndSource.FromHwnd(handle);
-            if (source?.CompositionTarget is not null)
-            {
-                source.CompositionTarget.BackgroundColor = Colors.Transparent;
-            }
-
+            if (source?.CompositionTarget is not null) source.CompositionTarget.BackgroundColor = Colors.Transparent;
             Background = Brushes.Transparent;
-            Margins margins = translucent
-                ? new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 }
-                : new Margins { Top = (int)Math.Ceiling(chrome.GlassFrameThickness.Top * ChromeGetDpiForWindow(handle) / 96.0) };
-            DwmExtendFrameIntoClientArea(handle, ref margins);
-            // agterm without blur shows what is under the window; with no system backdrop the extended frame is black under the
-            // page (tried 2026-10-28), so Mica, the wallpaper's tone, stands in for it. Blur is Acrylic.
-            int backdrop = translucent ? (settings.BackgroundBlur == true ? 3 : 2) : 1;
-            DwmSetWindowAttribute(handle, 38, ref backdrop, sizeof(int));
+            Opacity = 1;
+            // Acrylic needs the backdrop across the client; no-blur keeps its zero-glass surface.
+            Margins margins = appearance.Blur ? new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 } : new Margins();
+            int frameResult = DwmExtendFrameIntoClientArea(handle, ref margins);
+            int backdrop = appearance.Blur ? 3 : 1;
+            int backdropResult = DwmSetWindowAttribute(handle, 38, ref backdrop, sizeof(int));
+            bool failed = !renderingReady || frameResult < 0 || backdropResult < 0;
+            if (appearance.Opacity < 1 && !appearance.Blur && !failed)
+            {
+                // Empty blur region enables surface alpha without blurring the desktop.
+                IntPtr region = CreateRectRgn(-1, -1, 0, 0);
+                if (region == IntPtr.Zero) failed = true;
+                else
+                {
+                    try
+                    {
+                        BlurBehind alpha = new BlurBehind { Flags = 3, Enable = 1, Region = region };
+                        failed = DwmEnableBlurBehindWindow(handle, ref alpha) < 0;
+                    }
+                    finally { DeleteObject(region); }
+                }
+            }
+            if (failed && appearance.Opacity < 1)
+            {
+                compositionUnavailable = true;
+                appearance = ChromeAppearance;
+                UpdateBackdropRendering(handle, false);
+                margins = new Margins();
+                DwmExtendFrameIntoClientArea(handle, ref margins);
+                int none = 1;
+                DwmSetWindowAttribute(handle, 38, ref none, sizeof(int));
+                Log.Notice("WindowAppearance", "Transparent composition unavailable; using opaque background");
+            }
+            chromeFrame.Background = new SolidColorBrush(background) { Opacity = appearance.Opacity };
+            FinishCaptionPainting(handle, appearance);
         }
+
+        private void FinishCaptionPainting(IntPtr handle, WindowChromeAppearance appearance)
+        {
+            bool nativeTop = chrome.NonClientFrameEdges == System.Windows.Shell.NonClientFrameEdges.Top;
+            int? requested = WindowBackdropRendering.CaptionPaintingPolicy(appearance.Blur, nativeTop, appearance.Opacity < 1);
+            if (requested is not int policy) return;
+            int result = DwmSetWindowAttribute(handle, 2, ref policy, sizeof(int));
+            if (result < 0) Log.Notice("WindowAppearance", $"Native caption paint policy failed: 0x{result:X8}");
+            else PaintTranslucentNativeTop(handle);
+        }
+
+        private bool UpdateBackdropRendering(IntPtr handle, bool blur)
+        {
+            bool nativeTop = chrome.NonClientFrameEdges == System.Windows.Shell.NonClientFrameEdges.Top;
+            return backdropRendering.Update(blur, nativeTop, () =>
+            {
+                BlurBehind clear = new BlurBehind { Flags = 1 };
+                return DwmEnableBlurBehindWindow(handle, ref clear) >= 0;
+            }, policy =>
+            {
+                int result = DwmSetWindowAttribute(handle, 2, ref policy, sizeof(int));
+                if (result < 0) Log.Notice("WindowAppearance", $"Backdrop rendering policy failed: 0x{result:X8}");
+                return result >= 0;
+            });
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BlurBehind
+        {
+            public uint Flags;
+            public int Enable;
+            public IntPtr Region;
+            public int Transition;
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmEnableBlurBehindWindow(IntPtr window, ref BlurBehind blur);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeleteObject(IntPtr value);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Margins
@@ -145,22 +213,25 @@ namespace AgShell.App
             return ((value & 0xFF) << 16) | (value & 0xFF00) | ((value >> 16) & 0xFF);
         }
 
+        private static string ColorHex(Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+
         private object ThemeView()
         {
+            TerminalTheme presentation = CurrentTheme;
             return new
             {
-                name = theme.Name,
-                dark = theme.IsDark,
+                name = presentation.Name,
+                dark = presentation.IsDark,
                 // agterm's terminalThemeIsDark: the sidebar's own brightness, the tint washed over the background, which
                 // picks the disclosure triangle's light or dark system gray.
-                sidebarDark = Themes.IsDark(theme.Background, settings.SidebarShiftAmount),
-                background = theme.Background,
-                foreground = theme.Foreground,
-                cursor = theme.Cursor,
-                cursorText = theme.CursorText,
-                selectionBackground = theme.SelectionBackground,
-                selectionForeground = theme.SelectionForeground,
-                palette = theme.Palette,
+                sidebarDark = Themes.IsDark(presentation.Background, settings.SidebarShiftAmount),
+                background = presentation.Background,
+                foreground = presentation.Foreground,
+                cursor = presentation.Cursor,
+                cursorText = presentation.CursorText,
+                selectionBackground = presentation.SelectionBackground,
+                selectionForeground = presentation.SelectionForeground,
+                palette = presentation.Palette,
             };
         }
 
@@ -171,7 +242,7 @@ namespace AgShell.App
                 fontFamily = settings.FontFamily,
                 terminalFontFamilies = Library.TerminalAppearance.FontFamilies,
                 terminalFontSize = Library.TerminalAppearance.FontSize,
-                terminalBackgroundOpacity = Library.TerminalAppearance.BackgroundOpacity,
+                terminalBackground = Library.TerminalAppearance.BackgroundView,
                 fontSize = settings.EffectiveFontSize,
                 theme = settings.Theme,
                 darkTheme = settings.DarkTheme,
@@ -219,6 +290,8 @@ namespace AgShell.App
                 quickTerminalSizePercent = settings.EffectiveQuickTerminalSizePercent,
                 quickTerminalSizeSetting = settings.QuickTerminalSizeSetting,
                 backgroundOpacity = settings.EffectiveBackgroundOpacity,
+                effectiveBackgroundOpacity = ChromeAppearance.Opacity,
+                sharedBackground = true,
                 backgroundBlur = settings.BackgroundBlur == true,
                 // agterm keeps the sliders live under Reduce Transparency; only a Windows without the backdrop greys them.
                 backdropSupported = Environment.OSVersion.Version.Build >= 22621,
@@ -462,7 +535,7 @@ namespace AgShell.App
         }
 
         /// <summary>The theme in force here, for the settings window to paint its frame like this window's.</summary>
-        internal TerminalTheme CurrentTheme => theme;
+        internal TerminalTheme CurrentTheme => Library.Appearance.Snapshot.ProjectTheme(theme);
 
         /// <summary>A right click pastes, as in agterm: the clipboard goes back to the page, which pastes it like Ctrl+V.</summary>
         private void PasteClipboard(Guid sessionId, string pane)

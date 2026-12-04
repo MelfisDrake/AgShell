@@ -7,6 +7,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 using AgShell.Core;
+using AgShell.Protocol;
 
 namespace AgShell.App
 {
@@ -15,29 +16,37 @@ namespace AgShell.App
         private readonly WindowChrome chrome = new WindowChrome
         {
             ResizeBorderThickness = new Thickness(6),
-            UseAeroCaptionButtons = true,
+            UseAeroCaptionButtons = false,
             CornerRadius = new CornerRadius(0),
         };
         private TitlebarComposition chromeIdentity = new TitlebarComposition("", null, "", "");
+        private bool requestedNativeTopPolicy;
 
         private void InitChrome()
         {
             WindowChrome.SetWindowChrome(this, chrome);
+            HwndSource? chromeSource = null;
             SourceInitialized += (_, _) =>
             {
-                HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(ChromeMessage);
+                chromeSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+                chromeSource?.AddHook(ChromeMessage);
                 SyncChromeIdentity();
             };
+            Closed += (_, _) => chromeSource?.RemoveHook(ChromeMessage);
             InitToolbar();
+            InitCaption();
+            Activated += (_, _) => PaintTitleBar();
+            Deactivated += (_, _) => PaintTitleBar();
             SizeChanged += (_, _) => UpdateChromeGeometry();
-            StateChanged += (_, _) => UpdateChromeGeometry();
+            StateChanged += (_, _) => { UpdateChromeGeometry(); PaintTitleBar(); };
         }
 
         private IntPtr ChromeMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (message == 0x02e0)
+            if (message == 0x0085 && PaintTranslucentNativeTop(hwnd)) handled = true;
+            if (message is 0x02e0 or 0x031e)
             {
-                Dispatcher.BeginInvoke(UpdateChromeGeometry);
+                Dispatcher.BeginInvoke(() => { UpdateChromeGeometry(); PaintTitleBar(); });
             }
             return IntPtr.Zero;
         }
@@ -62,18 +71,25 @@ namespace AgShell.App
         private void PaintChrome()
         {
             if (theme is null) return;
-            Brush background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(theme.Background));
-            Brush foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(theme.Foreground));
-            identityBackground.Background = new SolidColorBrush(((SolidColorBrush)background).Color) { Opacity = Translucent ? settings.EffectiveBackgroundOpacity : 1 };
+            SystemPalette? palette = Library.Appearance.Snapshot.Palette;
+            Brush foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(palette?.WindowText ?? theme.Foreground));
+            identityBackground.Background = Brushes.Transparent;
             Color line = ((SolidColorBrush)foreground).Color;
             line.A = 64;
             identityBackground.BorderBrush = new SolidColorBrush(line);
-            captionPaint.BorderBrush = identityBackground.BorderBrush;
+            captionBorder.BorderBrush = identityBackground.BorderBrush;
             Thickness border = new Thickness(0, 0, 0, settings.EffectiveToolbarMode == "hidden" ? 0 : 1);
             identityBackground.BorderThickness = border;
-            captionPaint.BorderThickness = border;
-            captionPaint.Background = background;
-            resizeEdgePaint.BorderBrush = background;
+            captionBorder.BorderThickness = border;
+            captionBorder.Background = Brushes.Transparent;
+            resizeEdgePaint.BorderBrush = Brushes.Transparent;
+            foreach (CaptionButton button in new[] { captionMinimize, captionMaximize, captionClose })
+            {
+                button.SetCurrentValue(ForegroundProperty, foreground);
+                button.HighContrast = palette is not null;
+                button.HoverBackground = palette is not null ? new SolidColorBrush((Color)ColorConverter.ConvertFromString(palette.Highlight)) : new SolidColorBrush(Color.FromArgb(32, 128, 128, 128));
+                button.PressedBackground = palette is not null ? new SolidColorBrush((Color)ColorConverter.ConvertFromString(palette.Highlight)) : new SolidColorBrush(Color.FromArgb(64, 128, 128, 128));
+            }
             foreach (TextBlock text in new[] { identityTitle, identityHost, identityContext, identitySubtitle })
             {
                 text.Foreground = foreground;
@@ -94,12 +110,13 @@ namespace AgShell.App
             chrome.NonClientFrameEdges = nativeTop ? NonClientFrameEdges.Top : NonClientFrameEdges.None;
             double topResize = nativeTop ? SystemParameters.WindowResizeBorderThickness.Top : !visible || fullscreen ? 0 : 6;
             chrome.ResizeBorderThickness = fullscreen ? new Thickness(0) : new Thickness(6, topResize, 6, 6);
-            chrome.GlassFrameThickness = new Thickness(0, visible && !fullscreen ? height : 0, 0, 0);
+            chrome.GlassFrameThickness = new Thickness(0);
+            SyncCaption();
             uint dpi = ChromeGetDpiForWindow(handle);
             double scale = dpi / 96.0;
-            int result = ChromeDwmGetWindowAttribute(handle, 5, out ChromeRect bounds, Marshal.SizeOf<ChromeRect>());
-            double reserve = visible && !fullscreen && result == 0 ? Math.Max(0, bounds.Right - bounds.Left) / scale + 8 : 0;
-            captionReserve.Width = new GridLength(reserve);
+            captionButtons.Margin = new Thickness(0, !fullscreen && WindowState == WindowState.Normal ? 6 : 0, !fullscreen && WindowState == WindowState.Normal ? 6 : 0, 0);
+            captionButtons.Measure(new Size(double.PositiveInfinity, height));
+            double reserve = visible && !fullscreen ? (captionButtons.IsArrangeValid && captionButtons.ActualWidth > 0 ? captionButtons.ActualWidth + captionButtons.Margin.Right : captionButtons.DesiredSize.Width) : 0;
             if (WindowState == WindowState.Maximized && !fullscreen)
             {
                 double horizontal = (ChromeGetSystemMetricsForDpi(32, dpi) + ChromeGetSystemMetricsForDpi(92, dpi)) / scale;
@@ -111,7 +128,6 @@ namespace AgShell.App
             ChromePoint origin = new ChromePoint();
             ChromeClientToScreen(handle, ref origin);
             double offset = (origin.Y - rect.Top) / scale;
-            captionPaint.Margin = new Thickness(0, Math.Clamp(bounds.Bottom / scale - offset - chromeFrame.Margin.Top, 0, height), 0, 0);
             chrome.CaptionHeight = fullscreen ? 0 : Math.Max(0, height + chromeFrame.Margin.Top + offset - topResize);
             // A child HWND takes hit tests before WindowChrome; leave the normal window's resize edges in WPF.
             Thickness contentInset = !fullscreen && WindowState == WindowState.Normal ? new Thickness(6, 0, 6, 6) : new Thickness(0);
@@ -133,7 +149,30 @@ namespace AgShell.App
             identityHostGroup.Margin = new Thickness(chromeIdentity.Host is null || chromeIdentity.Title.Length == 0 ? 0 : 6, 0, 0, 0);
             identityHostGroup.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             identityTitle.MaxWidth = Math.Max(0, available - identityHostGroup.DesiredSize.Width);
+            PaintNativeTopFrame(handle);
+        }
 
+        private void PaintNativeTopFrame(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            bool nativeTop = chrome.NonClientFrameEdges == NonClientFrameEdges.Top;
+            if (!nativeTop && !requestedNativeTopPolicy) return;
+            // Re-enter window-style policy before Enabled to refresh an already retained native edge.
+            if (nativeTop)
+            {
+                int stylePolicy = 0;
+                int styleResult = DwmSetWindowAttribute(handle, 2, ref stylePolicy, sizeof(int));
+                if (styleResult >= 0) requestedNativeTopPolicy = false;
+                else Log.Notice("WindowChrome", $"Native frame style policy request failed: 0x{styleResult:X8}");
+            }
+            int policy = nativeTop ? 2 : 0;
+            int result = DwmSetWindowAttribute(handle, 2, ref policy, sizeof(int));
+            if (result >= 0) requestedNativeTopPolicy = nativeTop;
+            else Log.Notice("WindowChrome", $"Native frame policy request failed: 0x{result:X8}");
+            // RDW_INVALIDATE | RDW_NOCHILDREN | RDW_FRAME; the child WebView keeps its own painting.
+            if (nativeTop && !ChromeRedrawWindow(handle, IntPtr.Zero, IntPtr.Zero, 0x441))
+                Log.Notice("WindowChrome", "Native frame redraw request failed");
+            FinishCaptionPainting(handle, ChromeAppearance);
         }
 
         private string MiddleHost(string? host, double width)
@@ -166,7 +205,8 @@ namespace AgShell.App
         private static extern bool ChromeGetWindowRect(IntPtr window, out ChromeRect rect);
         [DllImport("user32.dll", EntryPoint = "ClientToScreen")]
         private static extern bool ChromeClientToScreen(IntPtr window, ref ChromePoint point);
-        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
-        private static extern int ChromeDwmGetWindowAttribute(IntPtr window, int attribute, out ChromeRect value, int size);
+        [DllImport("user32.dll", EntryPoint = "RedrawWindow")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ChromeRedrawWindow(IntPtr window, IntPtr update, IntPtr region, uint flags);
     }
 }

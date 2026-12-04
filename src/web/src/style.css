@@ -969,7 +969,7 @@ kbd {
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--terminal-bg);
+  background: var(--body-bg, var(--terminal-bg));
   clip-path: var(--holes, none);
   pointer-events: none;
 }
@@ -1644,7 +1644,7 @@ kbd {
 .ask.terminal .ask-choice.cursor .ask-choice-head,
 .ask.terminal .ask-choice.cursor > .ask-other-mark {
   background: var(--text);
-  color: var(--terminal-bg);
+  color: var(--terminal-solid-bg, var(--terminal-bg));
 }
 
 .ask.gui .ask-choice.cursor .ask-choice-head,
@@ -1748,7 +1748,7 @@ svg.ask-mark.checked {
 
 .ask-button.active {
   background: var(--text);
-  color: var(--terminal-bg);
+  color: var(--terminal-solid-bg, var(--terminal-bg));
 }
 
 .ask.gui .ask-button {
@@ -1771,7 +1771,7 @@ svg.ask-mark.checked {
 
 .ask.terminal .ask-button.active {
   background: var(--text);
-  color: var(--terminal-bg);
+  color: var(--terminal-solid-bg, var(--terminal-bg));
 }
 
 .ask.terminal .ask-button.destructive {

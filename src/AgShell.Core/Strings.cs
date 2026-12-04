@@ -45,6 +45,10 @@ namespace AgShell.Core
 
         private static readonly Dictionary<string, string> EnglishTexts = new Dictionary<string, string>
         {
+            ["Закрыть окно"] = "Close window",
+            ["Развернуть окно"] = "Maximize window",
+            ["Восстановить окно"] = "Restore window",
+            ["Свернуть окно"] = "Minimize window",
             ["Не удалось сохранить настройки. Повторите изменение после устранения ошибки записи."] = "Could not save settings. Retry the change after resolving the write error.",
             ["1 живая сессия будет сброшена. "] = "1 live session will be reset. ",
             ["Будет сброшено живых сессий: {0}. "] = "{0} live sessions will be reset. ",

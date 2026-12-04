@@ -59,6 +59,7 @@ agshellctl session type "<text>" [--target S]       # every newline is Enter; or
 agshellctl session text [--lines N | --all] [--pane P | --pane-id $AGSHELL_PANE_ID] [--target S]
 agshellctl session copy | select-all [--target S] ; session paste [--pane P] [--target S] ; clipboard set TEXT   # selection and clipboard
 agshellctl session status idle|active|completed|blocked [--blink] [--auto-reset] [--sound NAME] [--color #rrggbb] [--shape circle|square|triangle|diamond|capsule|star] [--target S]
+agshellctl window projection <FULL-WINDOW-ID> [--json]  # fresh counts, existing HWND and flags; always JSON
 agshellctl window new [NAME] | list | select|close|delete [W] | rename W NAME | go --to next|prev   # windows; any command takes --window W
 agshellctl session context "TEXT" | --clear [--target S]   # what the session is for (a PR, a task), shown in the title bar
 agshellctl session background image PATH | text WORD | color #rrggbb | clear [--pane left|right|scratch] [--opacity F]   # behind the terminal; only when asked
@@ -160,3 +161,5 @@ Tell the user something needs them:
 ```
 agshellctl notify "Deploy finished, check the logs" --target $env:AGSHELL_SESSION_ID
 ```
+
+`window projection` requires an explicit full D-format window GUID (36 characters, either case), never active or a prefix. It sends `window.projection` with `target`, no args. It reads the addressed open owner's current model counts, all registry rows (including closed/unbacked), existing HWND and flags in one synchronous dispatcher sample; it does not activate/open a window or use the window-list cache. `result.windowProjection` schemaVersion 1 requires windowId, open=true, nonzero unsigned ownerHwnd (`0x` + uppercase hex, no leading zeroes), registryRowCount, workspaceCount, sessionCount, zoomed, minimized, fullscreen; zero/false fields are present. Unsupported, invalid scope, closed/missing/ambiguous owner, dispatcher/HWND/count/sample errors are failures, not permission to fall back to tree/window list. A sample is not a model hold or an OS snapshot; later mutation and latency remain unbounded by this command.

@@ -34,6 +34,16 @@ namespace AgShell.Ctl
             });
             window.Subcommands.Add(list);
 
+            Argument<string> projectionTarget = new Argument<string>("id") { Description = "Full window ID (D format, either case); no active or prefix." };
+            Command projection = new CtlCommand("projection", "Read fresh window counts, existing HWND and frame flags; prints the JSON response.") { projectionTarget };
+            projection.SetAction(result =>
+            {
+                ControlRequest request = ProjectionRequest(result.GetValue(projectionTarget)!);
+                if (Request(result, request) is not ControlReply reply) return 1;
+                return result.GetValue(Json) || reply.Response.Ok ? Print(reply.Line, reply.Response.Ok) : Error(reply.Response.Error ?? "unknown error");
+            });
+            window.Subcommands.Add(projection);
+
             window.Subcommands.Add(OnWindow("select", "Raise the window, or open it when it is closed.", "window.select"));
             window.Subcommands.Add(OnWindow("close", "Close the window; window select opens it again.", "window.close"));
             window.Subcommands.Add(OnWindow("delete", "Delete the window and its sessions for good; the last window stays.", "window.delete"));
@@ -84,6 +94,11 @@ namespace AgShell.Ctl
             window.Subcommands.Add(go);
 
             return window;
+        }
+
+        internal static ControlRequest ProjectionRequest(string target)
+        {
+            return new ControlRequest { Cmd = "window.projection", Target = target };
         }
 
         private static Argument<string?> WindowArgument()
