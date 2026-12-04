@@ -6,7 +6,7 @@
 - [x] Завершены согласованные представительские current-host группы caption/appearance/panes и focus/text обеих тем с указанным reuse; полного 5.8/WCAG/G1–G7 PASS нет.
 - [x] Выполнено реальное обновление 0.5.1→0.5.2: проверены payload, сохранение 22 пар daemon/Windows WSL PTY, ярлыков/profile launcher и Start Menu route. Физический taskbar pin click инструментально не записан.
 - [x] Подготовлены public source patches, двуязычные документы, локальное описание релиза и привязка исходников к готовым assets без коммитов/публикации.
-- [ ] По явной команде владельца закоммитить подготовленный public source, выполнить push и запустить существующий GitHub workflow release с version=0.5.2; проверить его новые assets.
+- [x] Опубликована [0.5.2](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.2) через существующий GitHub workflow release: public source commit `9f8fbb9`, CI и release по 1180 успешных тестов; новые ZIP/setup скачаны, digests/лицензии/версии/Native AOT/runtime 10.0.14 проверены. EN/RU описание релиза обновлено.
 
 Windows 11 x64 / 96 DPI / один монитор — граница текущего покрытия. Другие среды,
 Narrator/IME/HC/text scale остаются непроверенными. Пакеты unsigned; при первой
