@@ -1,0 +1,7 @@
+<Project>
+  <Import Project="../../../Directory.Build.props" />
+  <PropertyGroup>
+    <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">$([System.IO.Path]::GetTempPath())AgShellCustomCaptionProbe/obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition="'$(BaseOutputPath)' == ''">$([System.IO.Path]::GetTempPath())AgShellCustomCaptionProbe/bin/</BaseOutputPath>
+  </PropertyGroup>
+</Project>
