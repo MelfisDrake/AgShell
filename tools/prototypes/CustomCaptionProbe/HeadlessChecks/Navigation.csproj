@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../DomViewport.cs" Link="DomViewport.cs" />
+    <Compile Include="../NativeGeometryDiagnostics.cs" Link="NativeGeometryDiagnostics.cs" />
+    <Compile Include="../FixtureNavigation.cs" Link="FixtureNavigation.cs" />
+    <Compile Include="../OwnNavigationDocument.cs" Link="OwnNavigationDocument.cs" />
+    <Compile Include="NavigationChecks.cs" />
+  </ItemGroup>
+</Project>

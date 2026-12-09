@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../DomViewport.cs" Link="DomViewport.cs" />
+    <Compile Include="../DomViewportComparison.cs" Link="DomViewportComparison.cs" />
+    <Compile Include="../NativeGeometryDiagnostics.cs" Link="NativeGeometryDiagnostics.cs" />
+    <Compile Include="DomViewportChecks.cs" />
+  </ItemGroup>
+</Project>
