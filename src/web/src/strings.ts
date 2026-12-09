@@ -1,6 +1,11 @@
 // English for the interface's Russian texts, keyed by the Russian as it stands in the code. Action names follow agterm's
 // palette; scripts/check-strings.mjs keeps this table complete.
 export const en: Record<string, string> = {
+  "Уменьшить: {name}": "Decrease: {name}",
+  "Увеличить: {name}": "Increase: {name}",
+  "{n} пикс.": "{n} px",
+  "Цвет статуса {status}": "{status} status color",
+  "Форма статуса {status}: {shape}": "{status} status shape: {shape}",
   "(недоступна)": "(unavailable)",
   "OSC 52 и протокол буфера обмена Kitty, в том числе agshellctl clipboard set с другой машины.": "OSC 52 and the Kitty clipboard protocol, including agshellctl clipboard set from another machine.",
   "Scratch-терминал": "Scratch terminal",

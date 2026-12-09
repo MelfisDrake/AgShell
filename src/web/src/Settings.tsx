@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { AppState, command, InputSource, SettingsView, StatusShape } from "./bridge";
 import { defaultStatusColors } from "./appearance";
 import { useStore } from "./store";
@@ -21,21 +21,32 @@ function set(patch: Partial<Record<keyof SettingsView, unknown>>): void {
   command({ command: "updateSettings", patch });
 }
 
+const FieldContext = createContext<{ name: string; "aria-labelledby"?: string; "aria-describedby"?: string }>({ name: "" });
+
+function useField() {
+  const { name, ...attributes } = useContext(FieldContext);
+  return { name, attributes };
+}
+
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  const id = useId();
   return (
     <div className="settings-row">
       <div className="settings-label">
-        {label}
-        {hint && <div className="settings-hint">{hint}</div>}
+        <span id={id + "-label"}>{label}</span>
+        {hint && <div id={id + "-hint"} className="settings-hint">{hint}</div>}
       </div>
-      <div className="settings-control">{children}</div>
+      <FieldContext.Provider value={{ name: label, "aria-labelledby": id + "-label", "aria-describedby": hint ? id + "-hint" : undefined }}>
+        <div className="settings-control">{children}</div>
+      </FieldContext.Provider>
     </div>
   );
 }
 
 function Select<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (value: T) => void }) {
+  const { attributes } = useField();
   return (
-    <select className="settings-select" value={value} onChange={(event) => onChange(event.target.value as T)}>
+    <select {...attributes} className="settings-select" value={value} onChange={(event) => onChange(event.target.value as T)}>
       {options.map(([id, title]) => (
         <option key={id} value={id}>
           {t(title)}
@@ -45,18 +56,22 @@ function Select<T extends string>({ value, options, onChange }: { value: T; opti
   );
 }
 
-function Toggle({ value, onChange }: { value: boolean; onChange: (value: boolean) => void }) {
-  return <input type="checkbox" className="settings-toggle" checked={value} onChange={(event) => onChange(event.target.checked)} />;
+function Toggle({ value, disabled, onChange }: { value: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
+  const { attributes } = useField();
+  return <input {...attributes} type="checkbox" className="settings-toggle" checked={value} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />;
 }
 
 function Stepper({ value, min, max, onChange }: { value: number; min: number; max: number; onChange: (value: number) => void }) {
+  const { name, attributes } = useField();
+  const valueId = useId();
+  const description = [attributes["aria-describedby"], valueId].filter(Boolean).join(" ");
   return (
-    <span className="settings-stepper">
-      <button type="button" className="icon-button narrow" disabled={value <= min} onClick={() => onChange(value - 1)}>
+    <span {...attributes} role="group" aria-describedby={description} className="settings-stepper">
+      <button type="button" className="icon-button narrow" aria-label={t("Уменьшить: {name}", { name })} aria-describedby={description} disabled={value <= min} onClick={() => onChange(value - 1)}>
         −
       </button>
-      <span className="settings-value">{value}</span>
-      <button type="button" className="icon-button narrow" disabled={value >= max} onClick={() => onChange(value + 1)}>
+      <span id={valueId} className="settings-value">{t("{n} пикс.", { n: value })}</span>
+      <button type="button" className="icon-button narrow" aria-label={t("Увеличить: {name}", { name })} aria-describedby={description} disabled={value >= max} onClick={() => onChange(value + 1)}>
         +
       </button>
     </span>
@@ -64,13 +79,36 @@ function Stepper({ value, min, max, onChange }: { value: number; min: number; ma
 }
 
 function Slider({ value, min = 0, max = 10, suffix = "", label, onChange }: { value: number; min?: number; max?: number; suffix?: string; label?: string; onChange: (value: number) => void }) {
+  const { attributes } = useField();
   return (
     <span className="settings-slider">
-      <input type="range" min={min} max={max} step={1} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+      <input {...attributes} type="range" min={min} max={max} step={1} value={value} aria-valuetext={label ?? `${value}${suffix}`} onChange={(event) => onChange(Number(event.target.value))} />
       <span className="settings-value">
         {label ?? value}
         {label === undefined && suffix}
       </span>
+    </span>
+  );
+}
+
+function OpacitySlider({ settings }: { settings: SettingsView }) {
+  const { attributes } = useField();
+  const percent = Math.round(settings.backgroundOpacity * 100);
+  return (
+    <span className="settings-slider">
+      <input
+        {...attributes}
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        disabled={!settings.backdropSupported}
+        value={percent}
+        aria-valuetext={`${percent}%`}
+        onChange={(event) => command({ command: "previewSettings", patch: { backgroundOpacity: Number(event.target.value) / 100 } })}
+        onPointerUp={() => command({ command: "commitSettings" })}
+      />
+      <span className="settings-value">{percent}%</span>
     </span>
   );
 }
@@ -279,30 +317,16 @@ function Appearance({ settings, themes, fonts }: { settings: SettingsView; theme
         label={t("Непрозрачность фона")}
         hint={settings.backdropSupported ? undefined : t("Нужна Windows 11 22H2 или новее.")}
       >
-        <span className="settings-slider">
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            disabled={!settings.backdropSupported}
-            value={Math.round(settings.backgroundOpacity * 100)}
-            onChange={(event) => command({ command: "previewSettings", patch: { backgroundOpacity: Number(event.target.value) / 100 } })}
-            onPointerUp={() => command({ command: "commitSettings" })}
-          />
-          <span className="settings-value">{Math.round(settings.backgroundOpacity * 100)}%</span>
-        </span>
+        <OpacitySlider settings={settings} />
       </Row>
       <Row
         label={t("Размытие фона")}
         hint={settings.transparencyOff ? t("В настройках Windows выключены эффекты прозрачности; сохранённые непрозрачность и размытие применятся, когда их включат.") : t("Размытие работает при непрозрачности меньше 100%.")}
       >
-        <input
-          type="checkbox"
-          className="settings-toggle"
-          checked={settings.backgroundBlur}
+        <Toggle
+          value={settings.backgroundBlur}
           disabled={!translucent || !settings.backdropSupported}
-          onChange={(event) => set({ backgroundBlur: event.target.checked })}
+          onChange={(value) => set({ backgroundBlur: value })}
         />
       </Row>
       <Row label={t("Оттенок боковой панели")}>
@@ -440,10 +464,10 @@ function Notifications({ settings }: { settings: SettingsView }) {
   );
 }
 
-function StatusColor({ value, fallback, onChange }: { value: string | null; fallback: string; onChange: (value: string | null) => void }) {
+function StatusColor({ label, value, fallback, onChange }: { label: string; value: string | null; fallback: string; onChange: (value: string | null) => void }) {
   const [draft, setDraft] = useState(value ?? fallback);
   useEffect(() => setDraft(value ?? fallback), [value, fallback]);
-  return <input type="color" className="settings-color" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={() => draft !== (value ?? fallback) && onChange(draft)} />;
+  return <input type="color" aria-label={label} className="settings-color" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={() => draft !== (value ?? fallback) && onChange(draft)} />;
 }
 
 const shapes: StatusShape[] = ["circle", "square", "triangle", "diamond", "capsule", "star"];
@@ -460,6 +484,8 @@ const shapeNames: Record<StatusShape, string> = {
 /** agterm's shape picker: the glyphs themselves, drawn in the status's color, in a menu under the current one. */
 function ShapePicker({ status, value, color, settings, onChange }: { status: "active" | "blocked" | "completed"; value: StatusShape; color: string; settings: SettingsView; onChange: (shape: StatusShape) => void }) {
   const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const statusName = status === "active" ? "Active" : status === "blocked" ? "Blocked" : "Completed";
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) {
@@ -475,18 +501,20 @@ function ShapePicker({ status, value, color, settings, onChange }: { status: "ac
   }, [open]);
   return (
     <span ref={ref} className="shape-picker">
-      <button type="button" className="shape-picker-button" title={t(shapeNames[value])} onClick={() => setOpen(!open)}>
+      <button type="button" className="shape-picker-button" title={t(shapeNames[value])} aria-label={t("Форма статуса {status}: {shape}", { status: statusName, shape: t(shapeNames[value]) })} aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => setOpen(!open)}>
         <Glyph status={status} settings={settings} shape={value} color={color} />
         <span className="shape-picker-chevron">▾</span>
       </button>
       {open && (
-        <span className="shape-picker-menu">
+        <span id={menuId} className="shape-picker-menu">
           {shapes.map((shape) => (
             <button
               key={shape}
               type="button"
               className={"shape-picker-item" + (shape === value ? " selected" : "")}
               title={t(shapeNames[shape])}
+              aria-label={t("Форма статуса {status}: {shape}", { status: statusName, shape: t(shapeNames[shape]) })}
+              aria-pressed={shape === value}
               onClick={() => {
                 setOpen(false);
                 onChange(shape);
@@ -510,7 +538,7 @@ function GlyphRow({ settings, status, label }: { settings: SettingsView; status:
   const color = settings[colorKey] ?? fallback;
   return (
     <Row label={label}>
-      <StatusColor value={settings[colorKey]} fallback={fallback} onChange={(value) => set({ [colorKey]: value })} />
+      <StatusColor label={t("Цвет статуса {status}", { status: label })} value={settings[colorKey]} fallback={fallback} onChange={(value) => set({ [colorKey]: value })} />
       <ShapePicker status={status} value={settings[shapeKey]} color={color} settings={settings} onChange={(shape) => set({ [shapeKey]: shape === "circle" ? null : shape })} />
     </Row>
   );
@@ -565,12 +593,10 @@ function AgentStatus({ settings, sounds }: { settings: SettingsView; sounds: str
         />
       </Row>
       <Row label={t("Уходить с работающей сессии")} hint={t("Действует только при включённом автопереходе.")}>
-        <input
-          type="checkbox"
-          className="settings-toggle"
-          checked={!settings.autoFollowStayOnActive}
+        <Toggle
+          value={!settings.autoFollowStayOnActive}
           disabled={!autoFollowOn}
-          onChange={(event) => set({ autoFollowStayOnActive: event.target.checked ? null : true })}
+          onChange={(value) => set({ autoFollowStayOnActive: value ? null : true })}
         />
       </Row>
       <div className="settings-actions">
@@ -601,6 +627,20 @@ function Diagnostics({ lines }: { lines: string[] }) {
   return lines.length === 0 ? <div className="settings-hint">{t("Проблем нет.")}</div> : <pre className="settings-diagnostics">{lines.join("\n")}</pre>;
 }
 
+function InputSourceSelect({ value, sources }: { value: string | null; sources: InputSource[] }) {
+  const { attributes } = useField();
+  return (
+    <select {...attributes} className="settings-select" value={value ?? ""} onChange={(event) => set({ terminalInputSource: event.target.value === "" ? null : event.target.value })}>
+      <option value="">{t("Выключено")}</option>
+      {sources.map((source) => (
+        <option key={source.id} value={source.id}>
+          {source.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function Keys({ settings, inputSources }: { settings: SettingsView; inputSources: InputSource[] }) {
   // Adding a layout is a trip to Windows settings and back, so coming back to the window reloads the list.
   useEffect(() => {
@@ -615,14 +655,7 @@ function Keys({ settings, inputSources }: { settings: SettingsView; inputSources
     <>
       <h3>{t("Раскладка клавиатуры")}</h3>
       <Row label={t("Держать в терминалах")}>
-        <select className="settings-select" value={saved ?? ""} onChange={(event) => set({ terminalInputSource: event.target.value === "" ? null : event.target.value })}>
-          <option value="">{t("Выключено")}</option>
-          {sources.map((source) => (
-            <option key={source.id} value={source.id}>
-              {source.name}
-            </option>
-          ))}
-        </select>
+        <InputSourceSelect value={saved} sources={sources} />
       </Row>
       <h3>{t("Папка конфигурации")}</h3>
       <div className="settings-actions">
