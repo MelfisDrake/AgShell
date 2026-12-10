@@ -56,6 +56,8 @@ ru.RestoreIncomplete=Не удалось полностью восстанови
 en.RestoreIncomplete=The previous installation could not be fully restored. Its backup was retained: %1
 ru.BackupFailed=Не удалось сохранить резервную копию прежней установки. Установка остановлена до изменения её файлов. Файл или каталог: %1
 en.BackupFailed=The previous installation could not be backed up. Setup stopped before changing its files. File or directory: %1
+ru.ResourceSecurityFailed=Не удалось сохранить права файла журнала событий. Установка будет отменена. Файл: %1
+en.ResourceSecurityFailed=The event log resource permissions could not be preserved. Setup will roll back. File: %1
 
 [Tasks]
 Name: "hooks"; Description: "{cm:InstallHooks}"; GroupDescription: "{cm:AgentGroup}"
@@ -64,7 +66,8 @@ Name: "eventlog"; Description: "{cm:EventLog}"
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\AgShell.EventLog.dll"; Flags: dontcopy
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "AgShell.EventLog.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; Themes and the page are replaced whole, so a theme dropped from the set does not linger.
@@ -72,6 +75,8 @@ Type: filesandordirs; Name: "{app}\web"
 Type: filesandordirs; Name: "{app}\themes"
 
 [UninstallDelete]
+Type: files; Name: "{app}\AgShell.EventLog.dll"
+Type: dirifempty; Name: "{app}"
 ; The live daemon's copies; one a daemon still runs from stays.
 Type: filesandordirs; Name: "{localappdata}\agshell\live"
 
@@ -103,6 +108,7 @@ const
   EventLogPublisher = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{8d3f6c1a-52e4-4b7d-9a0e-6c2b1f47d935}';
   WebViewClient = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
+#include "eventlog-security.iss"
 #include "rollback.iss"
 
 function MissingShortcut(Path: String): Boolean;
@@ -210,7 +216,10 @@ var
   Path: String;
 begin
   if CurStep = ssInstall then
+  begin
     SavePreviousFiles;
+    InstallEventLogResource;
+  end;
   if CurStep = ssPostInstall then
   begin
     InstallationCommitted := True;

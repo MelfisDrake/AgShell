@@ -2,6 +2,83 @@ namespace AgShell.Protocol.Tests
 {
     public class ControlServerTests
     {
+        [Fact]
+        public async Task DisconnectedClientBeforeAcceptDoesNotStopTheListener()
+        {
+            string pipeName = "agshell-test-" + Guid.NewGuid().ToString("N");
+            ControlServer server = new ControlServer(pipeName, request => Task.FromResult(ControlResponse.Success()));
+            using System.IO.Pipes.NamedPipeServerStream pending = new System.IO.Pipes.NamedPipeServerStream(pipeName,
+                System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.NamedPipeServerStream.MaxAllowedServerInstances,
+                System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+            using (System.IO.Pipes.NamedPipeClientStream empty = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+            {
+                await empty.ConnectAsync(2000);
+            }
+
+            System.Reflection.MethodInfo accept = typeof(ControlServer).GetMethod("AcceptLoopAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            Task loop = (Task)accept.Invoke(server, new object[] { pending })!;
+            try
+            {
+                using CancellationTokenSource deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                ControlReply reply = await ControlClient.SendAsync(pipeName, new ControlRequest { Cmd = "version" }, TimeSpan.FromSeconds(2), deadline.Token);
+                Assert.True(reply.Response.Ok);
+                Assert.False(loop.IsCompleted);
+                await using ControlServer competing = new ControlServer(pipeName, request => Task.FromResult(ControlResponse.Success()));
+                Assert.False(competing.Start());
+                Assert.True((await ControlClient.SendAsync(pipeName, new ControlRequest { Cmd = "version" }, TimeSpan.FromSeconds(2), deadline.Token)).Response.Ok);
+            }
+            finally
+            {
+                await server.DisposeAsync();
+                await loop.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            await using ControlServer restarted = new ControlServer(pipeName, request => Task.FromResult(ControlResponse.Success()));
+            Assert.True(restarted.Start());
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("{\"cmd\":")]
+        public async Task DisconnectedClientDoesNotPreventTheNextVersionRequest(string frame)
+        {
+            string pipe = "agshell-test-" + Guid.NewGuid().ToString("N");
+            await using ControlServer server = new ControlServer(pipe, request => Task.FromResult(ControlResponse.Success(new ControlResult { Text = request.Cmd })));
+            Assert.True(server.Start());
+            using (System.IO.Pipes.NamedPipeClientStream empty = new System.IO.Pipes.NamedPipeClientStream(".", pipe, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+            {
+                await empty.ConnectAsync(2000);
+                if (frame.Length > 0)
+                {
+                    await empty.WriteAsync(System.Text.Encoding.UTF8.GetBytes(frame));
+                    await empty.FlushAsync();
+                }
+            }
+
+            using CancellationTokenSource deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            ControlReply reply = await ControlClient.SendAsync(pipe, new ControlRequest { Cmd = "version" }, TimeSpan.FromSeconds(2), deadline.Token);
+            Assert.True(reply.Response.Ok);
+            Assert.Equal("version", reply.Response.Result!.Text);
+        }
+
+        [Fact]
+        public async Task PartialFrameReadTimeoutReleasesTheNextRequest()
+        {
+            string pipe = "agshell-test-" + Guid.NewGuid().ToString("N");
+            await using ControlServer server = new ControlServer(pipe, request => Task.FromResult(ControlResponse.Success(new ControlResult { Text = request.Cmd })));
+            Assert.True(server.Start());
+            using System.IO.Pipes.NamedPipeClientStream partial = new System.IO.Pipes.NamedPipeClientStream(".", pipe, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+            await partial.ConnectAsync(2000);
+            await partial.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{\"cmd\":"));
+            using StreamReader reader = new StreamReader(partial);
+            string? error = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Contains("request too large or read failed", error);
+            using CancellationTokenSource deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            ControlReply reply = await ControlClient.SendAsync(pipe, new ControlRequest { Cmd = "version" }, TimeSpan.FromSeconds(2), deadline.Token);
+            Assert.True(reply.Response.Ok);
+            Assert.Equal("version", reply.Response.Result!.Text);
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]

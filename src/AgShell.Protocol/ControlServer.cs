@@ -95,6 +95,27 @@ namespace AgShell.Protocol
                     await pipe.DisposeAsync().ConfigureAwait(false);
                     return;
                 }
+                catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) == 232)
+                {
+                    NamedPipeServerStream broken = pipe;
+                    try
+                    {
+                        if (stopping.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        // A client can close before ConnectNamedPipe starts. Keep the name owned while replacing that instance.
+                        pipe = CreatePipe(PipeOptions.None);
+                    }
+                    finally
+                    {
+                        await broken.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    Log.Notice("ControlServer", "control client disconnected before accept; listener replaced (" + (ex.HResult & 0xffff) + ")");
+                    continue;
+                }
 
                 NamedPipeServerStream connected = pipe;
                 _ = Task.Run(() => ServeAsync(connected));

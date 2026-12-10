@@ -39,6 +39,8 @@ Builds are unsigned; SmartScreen may warn about an unknown publisher. Verify the
 
 Uninstall removes the program, its shortcuts, Explorer entries and its directory from the user PATH. State, configuration, custom themes, hooks and skills are retained. Inactive daemon copies are removed; copies still in use remain under `%LOCALAPPDATA%\agshell\live` until they can be removed after their processes end.
 
+The development installer preserves the existing permissions of `AgShell.EventLog.dll` during upgrades, independently of the Event Log registration task. With that task disabled, it does not register the provider again, request elevation or add service read access that was absent. If permissions cannot be preserved, setup fails; if rollback cannot finish, the previous files and a separate security descriptor are retained for recovery. This fix has not been released.
+
 ## Release status and tested scope
 
 Version 0.5.1 publishes the first public Windows x64 ZIP and setup alongside source, tests and build instructions. Earlier versions mentioned in upgrade notes describe historical compatibility behavior and are not public downloads from this repository.

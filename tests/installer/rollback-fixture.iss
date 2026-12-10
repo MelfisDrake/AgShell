@@ -18,6 +18,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 en.RestoreIncomplete=The previous installation could not be fully restored. Its backup was retained: %1
+en.ResourceSecurityFailed=Resource permissions could not be preserved: %1
 en.BackupFailed=The previous installation could not be backed up. Setup stopped before changing its files. File or directory: %1
 
 [InstallDelete]
@@ -31,6 +32,7 @@ Source: "{#FixtureSource}\web\*"; DestDir: "{app}\web"
 Source: "{#FixtureSource}\themes\*"; DestDir: "{app}\themes"
 
 [Code]
+#include "..\..\installer\eventlog-security.iss"
 #include "..\..\installer\rollback.iss"
 
 procedure CancelAfterEarly;

@@ -70,7 +70,61 @@ begin
   end;
   Log('Saving previous installation files to ' + PreviousFiles);
   CopyPreviousFiles(ExpandConstant('{app}'), PreviousFiles);
+  try
+    SaveEventLogSecurity(ExpandConstant('{app}\AgShell.EventLog.dll'),
+      PreviousFiles + '\AgShell.EventLog.dll');
+  except
+    Log(GetExceptionMessage);
+    BackupError('Cannot preserve resource security', ExpandConstant('{app}\AgShell.EventLog.dll'));
+  end;
   PreviousFilesReady := True;
+end;
+
+procedure InstallEventLogResource;
+var
+  Resources, Staged, Expected: String;
+begin
+  try
+    Resources := ExpandConstant('{app}\AgShell.EventLog.dll');
+    ExtractTemporaryFile('AgShell.EventLog.dll');
+    if not DirExists(ExpandConstant('{app}')) then
+    begin
+      if not ForceDirectories(ExpandConstant('{app}')) then
+        RaiseException('Cannot create resource directory');
+      NewEventLogDirectory := True;
+    end;
+    if PreviousEventLogSecuritySaved then
+    begin
+      Expected := PreviousEventLogDescriptor;
+      if ReadResourceSecurity(Resources, 7) <> Expected then
+        RaiseException('Resource security changed since backup');
+      Staged := StringOfChar(#0, 32768);
+      if CreateResourceTemp(ExpandConstant('{app}'), 'age', 0, Staged) = 0 then
+        RaiseException('Cannot create staged resource file');
+      SetLength(Staged, Pos(#0, Staged) - 1);
+      try
+        if not FileCopy(ExpandConstant('{tmp}\AgShell.EventLog.dll'), Staged, False) then
+          RaiseException('Cannot stage event log resource');
+        if not ReplaceResourceFile(Resources, Staged, 0, 0, 0, 0) then
+          RaiseException('Cannot replace event log resource (' + IntToStr(EnumerationError) + ')');
+      finally
+        if FileExists(Staged) then
+          if not DeleteFile(Staged) then
+            RaiseException('Cannot remove staged event log resource: ' + Staged);
+      end;
+      if ReadResourceSecurity(Resources, 7) <> Expected then
+        RaiseException('Replaced resource security differs');
+    end
+    else
+    begin
+      if not FileCopy(ExpandConstant('{tmp}\AgShell.EventLog.dll'), Resources, True) then
+        RaiseException('Cannot install new event log resource');
+      NewEventLogResource := True;
+    end;
+  except
+    Log(GetExceptionMessage);
+    RaiseException(FmtMessage(CustomMessage('ResourceSecurityFailed'), [ExpandConstant('{app}\AgShell.EventLog.dll')]));
+  end;
 end;
 
 function RestorePreviousFiles(Source, Destination: String): Boolean;
@@ -128,10 +182,19 @@ var
   Restored: Boolean;
 begin
   Restored := True;
-  if PreviousFilesReady and not InstallationCommitted then
+  if not InstallationCommitted then
   begin
-    Log('Restoring previous installation files after Setup rollback.');
-    Restored := RestorePreviousFiles(PreviousFiles, ExpandConstant('{app}'));
+    if PreviousFilesReady then
+    begin
+      Log('Restoring previous installation files after Setup rollback.');
+      Restored := RestorePreviousFiles(PreviousFiles, ExpandConstant('{app}'));
+    end;
+    try
+      RestoreEventLogSecurity(PreviousFiles);
+    except
+      Log(GetExceptionMessage);
+      Restored := False;
+    end;
     if Restored then
       Log('Previous installation files restored and SHA256 verified.')
     else
@@ -141,6 +204,11 @@ begin
     end;
   end;
   if Restored and (PreviousFiles <> '') then
+  begin
+    if FileExists(PreviousFiles + '-eventlog.sddl') then
+      if not DeleteFile(PreviousFiles + '-eventlog.sddl') then
+        Log('Could not remove resource security backup: ' + PreviousFiles + '-eventlog.sddl');
     if not DelTree(PreviousFiles, True, True, True) then
       Log('Could not remove installation backup: ' + PreviousFiles);
+  end;
 end;
