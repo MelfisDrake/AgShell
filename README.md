@@ -6,14 +6,14 @@ A Windows terminal built for working with several coding agents at once: session
 
 AgShell is an independent Windows implementation in C# based on the model and command conventions of [umputun/agterm](https://github.com/umputun/agterm) (macOS, MIT), with selected adapted components, scripts and tests. AgShell is a separate project and name; it is not affiliated with or endorsed by agterm. See [third-party notices](THIRD-PARTY-NOTICES.md) for attribution.
 
-**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version [0.5.3](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.3) is the current release; 0.5.1 was the first public binary release. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
+**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version 0.5.4 is prepared but unpublished. Releases 0.5.1–0.5.3 belong to the previous repository; their tags and downloads are not assets of this source repository. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
 
 ## Installation
 
 Technical prerequisites: Windows x64 with ConPTY (Windows 10 1809+ API baseline), and the Microsoft Edge WebView2 Runtime. This is a technical baseline, not a Windows 10 support claim. The distributed self-contained build does not require a separate .NET SDK; building from source requires .NET SDK 10 and Node.js LTS.
 
-- **Installer** `agshell-0.5.3-setup.exe` is available on the [Releases page](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.3). Installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
-- **Portable** `agshell-0.5.3-win-x64.zip`: unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
+- **Installer** `agshell-0.5.4-setup.exe` is the planned asset name on the [Releases page](https://github.com/MelfisDrake/AgShell/releases); it is not yet available. Once published, it installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
+- **Portable** `agshell-0.5.4-win-x64.zip` is the planned asset name, not yet available: after publication, unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
 
 When upgrading from published 0.3.0, save your work and back up your state. Close the old windows before explicitly stopping their shared `agshell.exe --host`; the installer cannot reliably replace the running legacy host. Its live processes do not transfer to 0.4.0. See the [live restoration notes](docs/agshellctl.md) for the preserved legacy pane ids.
 
@@ -43,13 +43,25 @@ The development installer preserves the existing permissions of `AgShell.EventLo
 
 ## Release status and tested scope
 
-Version 0.5.1 publishes the first public Windows x64 ZIP and setup alongside source, tests and build instructions. Earlier versions mentioned in upgrade notes describe historical compatibility behavior and are not public downloads from this repository.
+Version and upgrade notes for earlier releases describe historical behavior. Their former tags, Actions runs and assets do not establish provenance for a release from this repository.
 
 Windows 10, other or mixed DPI, IME, accessibility, text scaling, high contrast, multiple monitors, sleep/logoff/reboot and the full graphics/transparency matrix remain unverified. Transparency without blur has known limitations. Earlier upgrade precautions above still apply. Compatible live daemons can preserve shells; incompatible builds require an explicit restart and process survival is not guaranteed.
 
+## 0.5.4 — prepared, unpublished
+
+The accumulated changes are prepared for 0.5.4; no 0.5.4 tag, release or downloadable assets have been published.
+
+- Settings controls have associated names and descriptions in English and Russian. Numeric actions expose their purpose, value and units; status color and shape controls expose context, expanded state and selection. Existing commands and numeric limits are preserved.
+- The control pipe recovers from a client disconnecting before acceptance with Windows error 232, retaining ownership of its name and normal shutdown behavior.
+- Installer upgrades preserve the Event Log resource DLL's owner, group, DACL and inheritance, including rollback. With registration disabled, setup does not register the provider again, request elevation or add previously absent service read access. Failed restoration retains the previous files and security descriptor for recovery.
+- Isolated test startup can explicitly opt into live terminals with `AGSHELL_ISOLATED=1` and `AGSHELL_ISOLATED_LIVE=1`. Live copies stay in `<state>/live-builds`; state/config guards remain active, and JumpList, toast integration and global hotkeys stay disabled. This is not a security sandbox; see the isolated startup section below.
+- The web interface includes the official AgShell favicon.
+
+Representative Settings accessibility checks cover both languages; they do not establish full accessibility support. Real upgrade, Event Log provider decoding and uninstall for these changes remain untested. The broader OS/DPI/input matrix remains unverified. Publication requires fresh frontend assets and verification of the complete HTML/JavaScript/CSS/favicon payload; existing local output is not a release candidate. See the [release procedure](docs/release.md).
+
 ## 0.5.3 release
 
-Version 0.5.3 is published from [source `83ff817`](https://github.com/MelfisDrake/AgShell/tree/83ff8173328c19a98e0b54088cbb45c356a207ac) by the GitHub release workflow. CI and release each passed 1193 tests; published asset sizes, SHA-256 digests, payload, licenses, versions and headless smokes were verified.
+Version 0.5.3 was published in the previous repository. Its source and test results are historical references, not verification of assets in this repository.
 
 - State recovery diagnostics now explain read/access failures, invalid JSON, unsupported versions and backup failures. JSON values are omitted; write protection, preserved backups and the refusal to prune live sessions with an incomplete inventory remain in place.
 - CLI help adds explanations and examples for existing commands, including repeated status waits and recent-session JSON output. Command behavior and exit codes are unchanged; the English and Russian reference and agent skill are updated.
@@ -57,7 +69,7 @@ Version 0.5.3 is published from [source `83ff817`](https://github.com/MelfisDrak
 - Closing a page while WebView2 is still initializing now defers browser disposal until initialization finishes, so its continuation cannot resume a disposed control.
 - Ordinary builds now select the same .NET runtime, host, Native AOT compiler and linker packs 10.0.14 as release builds, avoiding the vulnerable ILCompiler 10.0.13 selection without suppressing NuGet audit. This does not update the SDK or shared runtime installed on the build machine.
 
-Preparation checks cover the solution build, selected headless tests and Native AOT CLI/live validation. The page-initialization fix also passed six local WebView2 test cases covering eight scenarios. An earlier full App run stopped with an internal CLR error whose cause remains unconfirmed; it is not a passing full suite. No new installer or upgrade acceptance is claimed. The tested scope and limitations below still apply. Release binaries were built and published by the GitHub release workflow and verified separately; the published App and installer were not run.
+Historical 0.5.3 checks do not validate 0.5.4 binaries. A new release requires verification of its own source, workflow and published assets.
 
 ## 0.5.2 release
 

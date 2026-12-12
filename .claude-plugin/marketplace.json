@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "agshell",
-      "version": "0.5.3",
+      "version": "0.5.4",
       "source": "./plugins/agshell",
       "description": "Drive AgShell, a Windows terminal for coding agents, through its agshellctl CLI and control pipe.",
       "author": {

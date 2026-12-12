@@ -1,41 +1,38 @@
 # Сборка и публикация релиза
 
-## Выпуск 0.5.3 — 07.12.2026
+## Подготовка 0.5.4
 
-[0.5.3 опубликована](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.3)
-штатным GitHub release workflow из [source `83ff817`](https://github.com/MelfisDrake/AgShell/tree/83ff8173328c19a98e0b54088cbb45c356a207ac).
-[CI](https://github.com/MelfisDrake/AgShell/actions/runs/47774093905) и
-[release](https://github.com/MelfisDrake/AgShell/actions/runs/47775323718) прошли по 1193 теста.
-Tag v0.5.3 указывает на этот source; release nondraft/nonprerelease. EN/RU notes —
-в README.md / README.ru.md и release body. Default Version и plugin manifests — 0.5.3.
+Версия 0.5.4 подготовлена, но не опубликована. Официальные EN/RU изменения описаны
+в README.md / README.ru.md: доступность настроек, восстановление управляющего канала
+после раннего отключения, сохранение прав ресурса Event Log при обновлении и откате,
+явный isolated-live и официальный favicon. Метаданные продукта и плагинов должны
+совпадать с версией запуска release workflow.
 
-ZIP/setup скачаны анонимно, размеры и SHA-256 совпали с GitHub digests. Проверены
-866 файлов ZIP, 35 license texts, версии executable 0.5.3, встроенные runtimeconfig/deps
-App с .NET и WindowsDesktop 10.0.14. Native AOT CLI/live подтверждены workflow,
-compiler/runtime packs 10.0.14, PE без CLR header и пятью headless smokes.
-PE header сам по себе не доказывает версию связанного runtime.
+Публичный репозиторий исходников создан заново. Выпуски 0.5.1–0.5.3, source `83ff817`
+и прежние запуски Actions относятся к удалённому репозиторию. Они не подтверждают
+происхождение assets нового репозитория; старые теги и бинарники не переносятся.
 
-Локально проверены 6 WebView2 cases с 8 сценариями, включая закрытие до создания
-controller. Причина прежнего локального Debug CLR crash остаётся неустановленной;
-успешные CI/release — отдельное доказательство. Опубликованные App/GUI и installer
-не запускались; новой приёмки обновления нет. Установка требует отдельного согласования
-и проверки происхождения assets. Builds unsigned.
+Для выпуска проверить source, чистоту main, remotes и GitHub repository ID
+`1490063135`, visibility `public`, default branch `main` и происхождение от root
+`72d4d95661ed475a88f55b4de93312cf631885a5`. Проверить отсутствие `v0.5.4`, release
+0.5.4 и конкурирующего запуска. После локальных проверок и просмотра публичного diff
+отправить только согласованный main, дождаться успешного CI для точного SHA и запустить
+существующий `release.yml` на main с `version=0.5.4`. Отправка исходников и выпуск —
+отдельные действия. Во время выпуска main не менять; workflow создаёт тег от main.
+Локальные бинарники не заменяют assets штатного GitHub workflow.
 
-Для следующего выпуска согласовать новую версию, проверить source/remotes/repository ID,
-отсутствие tag/release/чужого run, выполнить локальные проверки до push и дождаться
-exact-head CI. Выпускать только существующим workflow, не двигать main во время release;
-после него проверить tag/source/run/assets и дополнить EN/RU notes. Локальные бинарники
-не заменяют опубликованные assets. Pipeline и механизм выпуска не менялись.
+Нужна свежая генерация фронтенда с полным комплектом HTML/JavaScript/CSS/favicon
+во всех стадиях копирования, publish и ZIP. Неполный локальный dist нельзя использовать
+как релизный payload. После workflow проверить tag/source/run, версии, состав,
+лицензии, runtime, размеры и SHA-256 опубликованных ZIP/setup, затем безопасные
+проверки опубликованных файлов. Установка — отдельный этап.
+
+Представительские проверки настроек не означают полную accessibility-матрицу.
+Реальное обновление, расшифровка новых событий Operational/Debug, удаление регистрации
+и полная OS/DPI/вводная матрица для накопленных изменений не проверены. Это границы
+покрытия, а не подтверждённые дефекты.
 
 ## Сборка и проверки
-
-Первый публичный бинарный выпуск — [0.5.1](https://github.com/MelfisDrake/AgShell/releases/tag/v0.5.1).
-Конкретные изменения относительно прежней 0.5.0 описаны в README.md / README.ru.md:
-MIT собственных вкладов, полная атрибуция source/distributions/отдельных hooks и skills,
-provenance runtime, узкие Source/registry/reply проверки HTML-моста, публичный адрес
-и приватный security channel. Локальный HTML остаётся доверенным и имеет командные
-полномочия. Source/registry/reply guard — defense in depth; remote exploit не установлен.
-Отдельно закрыта гонка закрытия HTML overlay во время async-инициализации WebView2.
 
 Нужны Windows x64, .NET SDK 10, Node.js LTS и WebView2 Runtime. Для нативной VT нужен
 Zig версии, закреплённой build-скриптом; для Native AOT — C++ build tools, для установщика — Inno Setup.
@@ -45,7 +42,7 @@ Zig версии, закреплённой build-скриптом; для Native
 scripts/build-agshell-vt.ps1
 dotnet build agshell.slnx
 dotnet test agshell.slnx
-scripts/release.ps1 0.5.3
+scripts/release.ps1 0.5.4
 ```
 
 Последняя команда из чистого source собирает локальные ZIP/setup с VT, Native AOT,
@@ -63,7 +60,7 @@ reference сохраняет свою версию. SDK и прямые PackageR
 Полный `dotnet test` включает шесть GUI cases `AgShell.App.Tests.NativePagesBridgeTests`
 (два partial source-файла): они показывают WPF/WebView2 окно, хотя не активируют его
 и не добавляют в taskbar. Перед полным запуском нужно разрешение GUI. Для подготовки
-без GUI использовать `scripts/release.ps1 0.5.3 -HeadlessTests`: только эти cases
+без GUI использовать `scripts/release.ps1 0.5.4 -HeadlessTests`: только эти cases
 исключаются явным VSTest filter, остальные этапы/payload/AOT/installer не меняются.
 Такой результат не равен полному runtime smoke; исключённые cases и запрет запуска
 portable/setup указываются в отчёте. Параметр не разрешает установку или публикацию.
@@ -71,7 +68,7 @@ portable/setup указываются в отчёте. Параметр не р�
 
 Перед сборкой сохранить прежний dist вне репозитория вместе с полным manifest/hashes.
 Проверить root LICENSE, THIRD-PARTY-NOTICES.md и все тексты licenses/ в конечном ZIP,
-а также реальные compiler inputs установщика. Manifest 0.5.1 включает 35 license files,
+а также реальные compiler inputs установщика. Исторический manifest 0.5.1 включал 35 license files; новый комплект проверяется отдельно,
 в том числе Windows SDK projection/WinRT: оригинальные SDK terms, их текстовый вариант
 и CsWinRT MIT; собственная MIT AgShell не заменяет условия этих компонентов. Сверить runtime/package versions с manifest
 и официальными пакетами, source SHA, версии executable, AOT и hashes. Совпадение исходников
@@ -85,8 +82,8 @@ portable/setup указываются в отчёте. Параметр не р�
 
 Публичный репозиторий: https://github.com/MelfisDrake/AgShell.
 Приватные сообщения об уязвимостях — по SECURITY.md. Штатный workflow release запускается
-вручную с version=0.5.3 на проверенном main и передаёт `-Repository MelfisDrake/AgShell` явно.
-Локальный `-Publish` также требует явный Repository. Перед запуском проверить repository ID,
+вручную с version=0.5.4 на проверенном main и передаёт `-Repository MelfisDrake/AgShell` явно.
+Перед запуском проверить repository ID,
 visibility/remotes, отсутствие тега/release/чужого запуска, чистый pushed main и exact-head CI.
 Во время workflow не двигать main: скрипт создаёт release с target main.
 После успеха дополнить generated body конкретными EN/RU notes из README, требованиями,
