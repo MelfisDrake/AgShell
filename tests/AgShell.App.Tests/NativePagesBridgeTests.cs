@@ -142,7 +142,7 @@ namespace AgShell.App.Tests
                         Directory.Delete(root, true);
                         break;
                     }
-                    catch (IOException) when (attempt < 49)
+                    catch (Exception exception) when (attempt < 49 && (exception is IOException || exception is UnauthorizedAccessException))
                     {
                         await Task.Delay(100);
                     }
