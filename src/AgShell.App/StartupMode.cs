@@ -7,18 +7,24 @@ namespace AgShell.App
     internal sealed class StartupMode
     {
         public const string EnvironmentVariable = "AGSHELL_ISOLATED";
+        public const string LiveEnvironmentVariable = "AGSHELL_ISOLATED_LIVE";
         public static StartupMode Normal { get; } = new StartupMode(null);
 
-        private StartupMode(string? stateDirectory)
+        private StartupMode(string? stateDirectory, bool isolatedLive = false)
         {
             StateDirectory = stateDirectory;
+            IsolatedLive = isolatedLive;
         }
 
         public string? StateDirectory { get; }
         public bool Isolated => StateDirectory is not null;
+        public bool IsolatedLive { get; }
+        public bool LiveEnabled => !Isolated || IsolatedLive;
 
-        public static StartupMode Parse(string? flag, string? explicitStateDirectory, string standardDirectory)
+        public static StartupMode Parse(string? flag, string? explicitStateDirectory, string standardDirectory, string? liveFlag = null)
         {
+            if (liveFlag is not null && (liveFlag != "1" || flag != "1"))
+                throw new ArgumentException("AGSHELL_ISOLATED_LIVE requires exactly 1 and AGSHELL_ISOLATED=1.");
             if (flag is null) return Normal;
             if (flag != "1") throw new ArgumentException("AGSHELL_ISOLATED must be exactly 1, or unset for normal startup.");
             string root = Canonical(explicitStateDirectory);
@@ -29,7 +35,7 @@ namespace AgShell.App
                     throw new ArgumentException("AGSHELL_ISOLATED requires AGSHELL_STATE_DIR separate from normal agshell and agshell-debug roots.");
             }
 
-            return new StartupMode(root);
+            return new StartupMode(root, liveFlag == "1");
         }
 
         public void ValidateBinding(string dataDirectory)
@@ -41,8 +47,8 @@ namespace AgShell.App
         public void ValidateSettings(AppSettings settings)
         {
             if (!Isolated) return;
-            if (settings.EffectiveRestoreMode != CommandRestore.None)
-                throw new ArgumentException("AGSHELL_ISOLATED requires restoreMode=none; live and rerun are unavailable.");
+            if (settings.EffectiveRestoreMode != CommandRestore.None && !(IsolatedLive && settings.EffectiveRestoreMode == CommandRestore.Live))
+                throw new ArgumentException("AGSHELL_ISOLATED requires restoreMode=none, or live with AGSHELL_ISOLATED_LIVE=1; rerun is unavailable.");
             ConfigDirectory(settings.ConfigDirectory);
         }
 
@@ -92,7 +98,7 @@ namespace AgShell.App
 
         public void Run(SharedIntegration integration, Action action)
         {
-            if (!Mode.Isolated) invoke(integration, action);
+            if (!Mode.Isolated || (integration == SharedIntegration.Live && Mode.IsolatedLive)) invoke(integration, action);
         }
 
         public T? Run<T>(SharedIntegration integration, Func<T?> action)
@@ -104,7 +110,7 @@ namespace AgShell.App
 
         public void RequireLive()
         {
-            if (Mode.Isolated) throw new InvalidOperationException("Live integration is unavailable with AGSHELL_ISOLATED=1.");
+            if (!Mode.LiveEnabled) throw new InvalidOperationException("Live integration is unavailable with AGSHELL_ISOLATED=1.");
         }
     }
 }

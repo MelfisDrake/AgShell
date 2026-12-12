@@ -1142,8 +1142,8 @@ namespace AgShell.App
             if (Settings.EffectiveRestoreMode != CommandRestore.Live)
             {
                 ConsumeLiveReset(null, claims);
-                ReapLive(new LiveDaemons(), liveRequested: false, claims);
-                Task.Run(LiveDaemonCopy.Prune);
+                ReapLive(new LiveDaemons(DaemonCopy), liveRequested: false, claims);
+                Task.Run(DaemonCopy.Prune);
                 return;
             }
 
@@ -1151,18 +1151,18 @@ namespace AgShell.App
             {
                 Log.Error("ZmxLaunch", "agshell-live.exe is missing beside the app");
                 ConsumeLiveReset(null, claims);
-                ReapLive(new LiveDaemons(), liveRequested: true, claims);
+                ReapLive(new LiveDaemons(DaemonCopy), liveRequested: true, claims);
                 return;
             }
 
-            LiveDaemons daemons = new LiveDaemons();
+            LiveDaemons daemons = new LiveDaemons(DaemonCopy);
             Live = daemons;
             liveOutdatedBefore = LiveBuildRecord.LaunchCutoff(LiveDaemonCopy.BundledBuildId, DataDirectory, DateTime.UtcNow);
             // agterm's LaunchOrchestration: a confirmed reset narrows its marker against the saved claims and ends its daemons
             // before any window opens a pane on them.
             ConsumeLiveReset(daemons, claims);
             ReapLive(daemons, liveRequested: true, claims);
-            Task.Run(LiveDaemonCopy.Prune);
+            Task.Run(DaemonCopy.Prune);
         }
 
         /// <summary>agterm's liveUnavailableReason: why this launch could not run live, checked in every mode; null when it can.</summary>
@@ -1242,11 +1242,13 @@ namespace AgShell.App
             get
             {
                 Integrations.RequireLive();
-                return Live ?? (idleDaemons ??= new LiveDaemons());
+                return Live ?? (idleDaemons ??= new LiveDaemons(DaemonCopy));
             }
         }
 
         private LiveDaemons? idleDaemons;
+        private LiveDaemonCopy? daemonCopy;
+        internal LiveDaemonCopy DaemonCopy => daemonCopy ??= new LiveDaemonCopy(Integrations.Mode);
 
         /// <summary>
         /// agterm's zmx list: the daemons joined against the panes that claim them (open windows, their undo windows, closed

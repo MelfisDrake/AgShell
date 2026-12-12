@@ -311,7 +311,7 @@ namespace AgShell.App
 
         private async Task<ControlResponse> HandleAsync(ControlRequest request, ControlRequest? replyRequest = null)
         {
-            if (Integrations.Mode.Isolated && request.Cmd.StartsWith("live.", StringComparison.Ordinal))
+            if (!Integrations.Mode.LiveEnabled && request.Cmd.StartsWith("live.", StringComparison.Ordinal))
                 return Fail("live commands are unavailable with AGSHELL_ISOLATED=1");
 
             if (ControlDispatcher.HooksRefusal(request) is string hooksRefused)

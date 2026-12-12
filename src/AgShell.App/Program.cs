@@ -14,7 +14,8 @@ namespace AgShell.App
             try
             {
                 mode = StartupMode.Parse(Environment.GetEnvironmentVariable(StartupMode.EnvironmentVariable),
-                    Environment.GetEnvironmentVariable(ControlEndpoint.StateDirVariable), ControlEndpoint.StandardStateDirectory());
+                    Environment.GetEnvironmentVariable(ControlEndpoint.StateDirVariable), ControlEndpoint.StandardStateDirectory(),
+                    Environment.GetEnvironmentVariable(StartupMode.LiveEnvironmentVariable));
             }
             catch (ArgumentException ex)
             {

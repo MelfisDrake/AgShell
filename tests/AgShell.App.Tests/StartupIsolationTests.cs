@@ -200,6 +200,62 @@ namespace AgShell.App.Tests
             Assert.Null(library.Live);
         }
 
+        [Theory]
+        [InlineData(null, "1")]
+        [InlineData("1", "")]
+        [InlineData("1", "0")]
+        [InlineData("1", "true")]
+        public void IsolatedLiveRequiresBothExplicitFlags(string? isolated, string live)
+        {
+            Assert.Throws<ArgumentException>(() => StartupMode.Parse(isolated, Own, Standard, live));
+            Assert.False(Directory.Exists(root));
+        }
+
+        [Fact]
+        public void IsolatedLiveRoutesOnlyLiveAndKeepsCopiesUnderOwnState()
+        {
+            StartupMode mode = StartupMode.Parse("1", Own, Standard, "1");
+            List<SharedIntegration> calls = new List<SharedIntegration>();
+            WindowLibrary library = new WindowLibrary(Own, () => throw new Exception("No appearance reader"), mode,
+                (feature, native) => calls.Add(feature));
+            library.Settings.RestoreMode = CommandRestore.Live;
+            mode.ValidateSettings(library.Settings);
+            library.StartLive();
+            library.StartHotkey();
+            library.StartNotifications(null!);
+            library.ScheduleJumpList();
+            Assert.Equal(new[] { SharedIntegration.Live }, calls);
+            Assert.True(mode.LiveEnabled);
+            Assert.True(mode.Isolated);
+            Assert.Equal(Path.Combine(Own, "live-builds"), library.DaemonCopy.Root);
+            Assert.Equal(Path.Combine(Own, "config"), library.ConfigFolder);
+            Assert.Equal(Path.Combine(Own, "WebView2"), library.WebViewDataFolder);
+            Assert.NotNull(library.Daemons);
+            Assert.Throws<ArgumentException>(() => mode.ValidateSettings(new AppSettings { RestoreMode = "rerun" }));
+            Assert.Throws<ArgumentException>(() => mode.ValidateSettings(new AppSettings { RestoreMode = "live", ConfigDirectory = Standard }));
+            Assert.False(Directory.Exists(Standard));
+        }
+
+        [Fact]
+        public void IsolatedCopyPruneLeavesOtherRootsUntouched()
+        {
+            StartupMode mode = StartupMode.Parse("1", Own, Standard, "1");
+            LiveDaemonCopy copy = new LiveDaemonCopy(mode);
+            string old = Path.Combine(copy.Root, "old-build");
+            string current = Path.Combine(copy.Root, LiveDaemonCopy.Build);
+            Directory.CreateDirectory(old);
+            Directory.CreateDirectory(current);
+            Directory.CreateDirectory(Standard);
+            string foreign = Path.Combine(Standard, "keep.txt");
+            File.WriteAllText(foreign, "foreign");
+            File.WriteAllText(Path.Combine(old, "old.txt"), "own old");
+            File.WriteAllText(Path.Combine(current, "keep.txt"), "own current");
+            copy.Prune();
+            Assert.False(Directory.Exists(old));
+            Assert.Equal("own current", File.ReadAllText(Path.Combine(current, "keep.txt")));
+            Assert.Equal("foreign", File.ReadAllText(foreign));
+        }
+
         private WindowLibrary Library() => new WindowLibrary(Own,
             () => throw new InvalidOperationException("Headless isolation tests must not observe Windows appearance"), Isolated);
 

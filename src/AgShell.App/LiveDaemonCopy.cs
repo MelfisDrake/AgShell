@@ -10,9 +10,16 @@ namespace AgShell.App
     /// the installed files and closes the window without the daemons and their shells, as agterm's update leaves its zmx
     /// daemons running. Windows locks a running program's files, and the installer closes whatever holds files it replaces.
     /// </summary>
-    internal static class LiveDaemonCopy
+    internal sealed class LiveDaemonCopy
     {
-        public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agshell", "live");
+        public LiveDaemonCopy(StartupMode mode)
+        {
+            Root = mode.Isolated
+                ? Path.Combine(mode.StateDirectory!, "live-builds")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agshell", "live");
+        }
+
+        public string Root { get; }
 
         /// <summary>The build of the daemon installed beside the app.</summary>
         public static string Build { get; } = ControlEndpoint.LiveBuildOf(AppContext.BaseDirectory);
@@ -31,7 +38,7 @@ namespace AgShell.App
         /// Starts a daemon for the pipe from this build's copy, made first when missing; from the install when it cannot be
         /// made or run (a copy another instance pruned meanwhile, an antivirus). False when neither started.
         /// </summary>
-        public static bool Start(string pipe)
+        public bool Start(string pipe)
         {
             string installed = Path.Combine(AppContext.BaseDirectory, "agshell-live.exe");
             string program = installed;
@@ -60,7 +67,7 @@ namespace AgShell.App
         }
 
         /// <summary>The copy's agshell-live.exe; a copy is made aside and renamed in, so a half-made one is never run.</summary>
-        private static string Ensure()
+        private string Ensure()
         {
             string target = Path.Combine(Root, Build);
             string program = Path.Combine(target, "agshell-live.exe");
@@ -100,7 +107,7 @@ namespace AgShell.App
         }
 
         /// <summary>Removes the copies of other builds that nothing runs from any more, the daemons and their consoles alike.</summary>
-        public static void Prune()
+        public void Prune()
         {
             string[] folders;
             try
@@ -132,7 +139,7 @@ namespace AgShell.App
             }
         }
 
-        private static HashSet<string> RunningFrom()
+        private HashSet<string> RunningFrom()
         {
             HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (Process process in Process.GetProcesses())

@@ -17,6 +17,12 @@ namespace AgShell.App
         private static readonly TimeSpan ReachWait = TimeSpan.FromMilliseconds(500);
 
         private readonly string stateDirectory = ControlEndpoint.StateDirectory();
+        private readonly LiveDaemonCopy copy;
+
+        public LiveDaemons(LiveDaemonCopy copy)
+        {
+            this.copy = copy;
+        }
 
         /// <summary>
         /// Panes whose daemon was told to end and may still be going: a pane opened again under the same id (a restart) waits
@@ -54,7 +60,7 @@ namespace AgShell.App
                 DateTime deadline = DateTime.UtcNow + StartWait;
                 while (DateTime.UtcNow < deadline)
                 {
-                    if (!LiveDaemonCopy.Start(pipe))
+                    if (!copy.Start(pipe))
                     {
                         break;
                     }
