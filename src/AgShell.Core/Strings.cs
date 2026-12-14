@@ -113,6 +113,8 @@ namespace AgShell.Core
             ["Командная строка"] = "Command Prompt",
             ["Конфиг"] = "Config",
             ["Настройки"] = "Settings",
+            ["Не удалось запустить WebView2. Повторите попытку или закройте окно."] = "Could not start WebView2. Retry or close the window.",
+            ["Повторить попытку"] = "Retry",
             ["Не удалось запустить WebView2: {0}"] = "Could not start WebView2: {0}",
             ["Не удалось запустить agshellctl"] = "Could not start agshellctl",
             ["Вывод agshellctl не дочитан: поток держит другой процесс."] = "The output of agshellctl was not read to its end: another process holds the stream.",

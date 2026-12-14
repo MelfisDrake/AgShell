@@ -28,10 +28,12 @@ namespace AgShell.App
         private readonly Dictionary<int, TaskCompletionSource<string?>> pending = new Dictionary<int, TaskCompletionSource<string?>>();
         private Window? window;
         private WebView2? webView;
+        private WebViewInitialization? initialization;
         private bool pageReady;
         private int nextRequest;
         private int flushQueued;
         private DateTime hiddenByFocus;
+        private bool disposed;
 
         public QuickPanel(WindowLibrary library)
         {
@@ -90,6 +92,11 @@ namespace AgShell.App
 
         public void SetShown(bool shown, bool pinned)
         {
+            if (disposed)
+            {
+                return;
+            }
+
             if (!shown)
             {
                 Hide();
@@ -214,8 +221,28 @@ namespace AgShell.App
 
         public void Dispose()
         {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            if (initialization is not null)
+            {
+                initialization.Dispose();
+            }
+            else
+            {
+                webView?.Dispose();
+            }
+
+            initialization = null;
+            webView = null;
+            pageReady = false;
             host.Dispose();
             window?.Close();
+            window = null;
+            Shown = false;
         }
 
         private Window Create()
@@ -255,21 +282,96 @@ namespace AgShell.App
             // The panel only hides: its page and shell stay for the next time.
             window.Closing += (sender, args) =>
             {
-                if (!library.ShuttingDown)
+                if (!disposed && !library.ShuttingDown)
                 {
                     args.Cancel = true;
                     Hide();
                 }
             };
-            window.Loaded += async (sender, args) => await LoadPageAsync();
+            Window created = window;
+            created.Loaded += async (sender, args) => await LoadPageAsync(created);
+            created.Closed += (sender, args) =>
+            {
+                if (ReferenceEquals(window, created))
+                {
+                    if (initialization is not null)
+                    {
+                        initialization.Dispose();
+                    }
+                    else
+                    {
+                        webView?.Dispose();
+                    }
+
+                    initialization = null;
+                    webView = null;
+                    window = null;
+                    pageReady = false;
+                }
+            };
             return window;
         }
 
-        private async Task LoadPageAsync()
+        private Task LoadPageAsync(Window owner)
         {
-            CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, library.WebViewDataFolder);
-            await webView!.EnsureCoreWebView2Async(environment);
-            CoreWebView2 core = webView.CoreWebView2;
+            if (!ReferenceEquals(window, owner))
+            {
+                return Task.CompletedTask;
+            }
+
+            if (initialization is null)
+            {
+                WebView2 view = webView!;
+                CoreWebView2? subscribed = null;
+                WebViewInitialization generation = new WebViewInitialization(
+                    () => ReferenceEquals(window, owner) && ReferenceEquals(webView, view),
+                    () =>
+                    {
+                        try
+                        {
+                            if (subscribed is not null)
+                            {
+                                subscribed.WebMessageReceived -= OnWebMessageReceived;
+                            }
+                        }
+                        finally
+                        {
+                            view.Dispose();
+                        }
+                    });
+                initialization = generation;
+                return generation.StartAsync(
+                    () => CoreWebView2Environment.CreateAsync(null, library.WebViewDataFolder),
+                    environment => view.EnsureCoreWebView2Async(environment),
+                    () =>
+                    {
+                        subscribed = view.CoreWebView2;
+                        ConfigurePage(subscribed);
+                    },
+                    () =>
+                    {
+                        webView = null;
+                        pageReady = false;
+                        WebViewFailure.Show(owner, async () =>
+                        {
+                            if (!ReferenceEquals(window, owner) || !ReferenceEquals(initialization, generation))
+                            {
+                                return;
+                            }
+
+                            initialization = null;
+                            webView = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x1B, 0x1A, 0x18) };
+                            owner.Content = webView;
+                            await LoadPageAsync(owner);
+                        }, Hide);
+                    });
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private void ConfigurePage(CoreWebView2 core)
+        {
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;

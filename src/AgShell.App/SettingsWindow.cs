@@ -23,6 +23,7 @@ namespace AgShell.App
         private readonly WindowLibrary library;
         private Window? window;
         private WebView2? webView;
+        private WebViewInitialization? initialization;
         private bool pageReady;
 
         public SettingsWindow(WindowLibrary library)
@@ -84,27 +85,89 @@ namespace AgShell.App
             created.SourceInitialized += (sender, args) => Paint();
             created.Activated += (sender, args) => library.ReconcileShortcutOwnership();
             created.Deactivated += (sender, args) => library.ShortcutWindowResigned();
-            created.Loaded += async (sender, args) => await LoadPageAsync();
+            created.Loaded += async (sender, args) => await LoadPageAsync(created);
             created.Closed += (sender, args) =>
             {
-                webView?.Dispose();
-                webView = null;
-                window = null;
-                pageReady = false;
+                if (ReferenceEquals(window, created))
+                {
+                    if (initialization is not null)
+                    {
+                        initialization.Dispose();
+                    }
+                    else
+                    {
+                        webView?.Dispose();
+                    }
+
+                    initialization = null;
+                    webView = null;
+                    window = null;
+                    pageReady = false;
+                }
             };
             return created;
         }
 
-        private async Task LoadPageAsync()
+        private Task LoadPageAsync(Window owner)
         {
-            CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, library.WebViewDataFolder);
-            if (webView is null)
+            if (!ReferenceEquals(window, owner))
             {
-                return;
+                return Task.CompletedTask;
             }
 
-            await webView.EnsureCoreWebView2Async(environment);
-            CoreWebView2 core = webView.CoreWebView2;
+            if (initialization is null)
+            {
+                WebView2 view = webView!;
+                CoreWebView2? subscribed = null;
+                WebViewInitialization generation = new WebViewInitialization(
+                    () => ReferenceEquals(window, owner) && ReferenceEquals(webView, view),
+                    () =>
+                    {
+                        try
+                        {
+                            if (subscribed is not null)
+                            {
+                                subscribed.WebMessageReceived -= OnWebMessageReceived;
+                            }
+                        }
+                        finally
+                        {
+                            view.Dispose();
+                        }
+                    });
+                initialization = generation;
+                return generation.StartAsync(
+                    () => CoreWebView2Environment.CreateAsync(null, library.WebViewDataFolder),
+                    environment => view.EnsureCoreWebView2Async(environment),
+                    () =>
+                    {
+                        subscribed = view.CoreWebView2;
+                        ConfigurePage(subscribed);
+                    },
+                    () =>
+                    {
+                        webView = null;
+                        pageReady = false;
+                        WebViewFailure.Show(owner, async () =>
+                        {
+                            if (!ReferenceEquals(window, owner) || !ReferenceEquals(initialization, generation))
+                            {
+                                return;
+                            }
+
+                            initialization = null;
+                            webView = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x1B, 0x1A, 0x18) };
+                            owner.Content = webView;
+                            await LoadPageAsync(owner);
+                        }, owner.Close);
+                    });
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private void ConfigurePage(CoreWebView2 core)
+        {
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
