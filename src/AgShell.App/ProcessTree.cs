@@ -306,34 +306,52 @@ namespace AgShell.App
         /// agterm's programEnded for a WSL pane, run inside the distribution: a second for the job to act on the hangup, then
         /// SIGKILL to what is left and half a second more. False when a member still runs or the distribution did not answer.
         /// </summary>
-        public static async Task<bool> WslJobEnded(string distribution, IReadOnlyList<JobProcess> job)
+        public static async Task<bool> WslJobEnded(string distribution, IReadOnlyList<JobProcess> job, Func<bool> current, Func<ProcessStartInfo, TimeSpan?, Task<ProcessOutput?>>? capture = null)
         {
             if (job.Count == 0)
             {
                 return true;
             }
 
-            const string script = "alive() { left=''; for m in \"$@\"; do p=${m%%:*}; [ -r /proc/$p/stat ] || continue; "
+            const string script = "alive() { left=''; for m in $job; do p=${m%%:*}; [ -r /proc/$p/stat ] || continue; "
                 + "set -- $(sed 's/^.*) //' /proc/$p/stat 2>/dev/null); [ \"${20}\" = \"${m#*:}\" ] && left=\"$left $m\"; done; }; "
-                + "wait_for() { i=0; while [ $i -lt $1 ]; do alive $job; [ -z \"$left\" ] && return 0; sleep 0.1; i=$((i+1)); done; alive $job; [ -z \"$left\" ]; }; "
-                + "job=\"$*\"; if wait_for 10; then echo ended; exit; fi; "
-                + "for m in $left; do kill -KILL ${m%%:*} 2>/dev/null; done; "
-                + "if wait_for 5; then echo ended; else echo running; fi";
-            ProcessStartInfo start = new ProcessStartInfo("wsl.exe") { CreateNoWindow = true };
-            foreach (string argument in new[] { "-d", distribution, "-e", "sh", "-c", script, "agshell" }.Concat(job.Select(member => member.Id + ":" + member.Started)))
+                + "phase=$1; shift; job=\"$*\"; alive; "
+                + "if [ \"$phase\" = kill ]; then for m in $left; do kill -KILL ${m%%:*} 2>/dev/null; done; limit=5; else limit=10; fi; "
+                + "i=0; while [ $i -lt $limit ]; do alive; [ -z \"$left\" ] && { echo ended; exit; }; sleep 0.1; i=$((i+1)); done; "
+                + "alive; if [ -z \"$left\" ]; then echo ended; else echo running; fi";
+            foreach (string phase in new[] { "wait", "kill" })
             {
-                start.ArgumentList.Add(argument);
+                if (!current())
+                {
+                    return false;
+                }
+
+                ProcessStartInfo start = new ProcessStartInfo("wsl.exe") { CreateNoWindow = true };
+                foreach (string argument in new[] { "-d", distribution, "-e", "sh", "-c", script, "agshell", phase }.Concat(job.Select(member => member.Id + ":" + member.Started)))
+                {
+                    start.ArgumentList.Add(argument);
+                }
+
+                try
+                {
+                    ProcessOutput? captured = await (capture ?? ProcessOutputCapture.RunAsync)(start, TimeSpan.FromSeconds(6));
+                    if (captured?.Succeeded != true)
+                    {
+                        return false;
+                    }
+
+                    if (captured.Stdout.Trim() == "ended")
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is Win32Exception || ex is OperationCanceledException || ex is InvalidOperationException)
+                {
+                    return false;
+                }
             }
 
-            try
-            {
-                return await ProcessOutputCapture.RunAsync(start, TimeSpan.FromSeconds(6)).ConfigureAwait(false) is { TimedOut: false } captured
-                    && captured.Stdout.Trim() == "ended";
-            }
-            catch (Exception ex) when (ex is Win32Exception || ex is OperationCanceledException || ex is InvalidOperationException)
-            {
-                return false;
-            }
+            return false;
         }
 
         /// <summary>One process of a WSL pane: its group, its terminal's foreground group, start time (clock ticks) and directory.</summary>

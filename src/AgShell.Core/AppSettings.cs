@@ -327,6 +327,8 @@ namespace AgShell.Core
 
         public bool WriteBlocked { get; private set; }
 
+        public bool RestoreModeKnown { get; private set; }
+
         /// <summary>
         /// The saved settings, or defaults when missing or unreadable. An unreadable source blocks writes until a
         /// successful load; a corrupt source must be preserved before defaults can replace it.
@@ -334,16 +336,20 @@ namespace AgShell.Core
         public AppSettings Load()
         {
             WriteBlocked = true;
+            RestoreModeKnown = false;
             try
             {
                 using FileStream stream = File.OpenRead(FilePath);
-                AppSettings settings = JsonSerializer.Deserialize(stream, Json.AppSettings) ?? Seeded();
+                AppSettings? decoded = JsonSerializer.Deserialize(stream, Json.AppSettings);
+                AppSettings settings = decoded ?? Seeded();
+                RestoreModeKnown = decoded is not null && (settings.RestoreMode is null || CommandRestore.Modes.Contains(settings.RestoreMode));
                 WriteBlocked = false;
                 return settings;
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
                 WriteBlocked = false;
+                RestoreModeKnown = true;
                 return Seeded();
             }
             catch (JsonException)

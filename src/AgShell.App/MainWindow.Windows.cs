@@ -125,7 +125,7 @@ namespace AgShell.App
             };
         }
 
-        private static List<string> SplitCommandLine(string line)
+        internal static List<string> SplitCommandLine(string line)
         {
             IntPtr argv = CommandLineToArgvW(line, out int count);
             if (argv == IntPtr.Zero)

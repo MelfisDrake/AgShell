@@ -22,6 +22,7 @@ namespace AgShell.Live
         internal const int TypeMax = 256 * 1024;
 
         private readonly TimeSpan openGrace;
+        internal long PeerByteBudget { private get; init; } = PeerOutput.ByteBudget;
 
         private readonly string pipeName;
         private readonly object sync = new object();
@@ -102,11 +103,11 @@ namespace AgShell.Live
             log.Info("daemon loop shutdown");
         }
 
-        private async Task HandleClientAsync(NamedPipeServerStream pipe)
+        internal async Task HandleClientAsync(Stream pipe)
         {
             using (pipe)
             {
-                Client client = new Client(new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true }, Interlocked.Increment(ref connections));
+                Client client = new Client(pipe, Interlocked.Increment(ref connections), Disconnect, PeerByteBudget);
                 lock (sync)
                 {
                     clients.Add(client);
@@ -129,22 +130,28 @@ namespace AgShell.Live
                         }
                     }
                 }
-                catch (Exception ex) when (ex is IOException || ex is JsonException)
+                catch (Exception ex) when (ex is IOException || ex is JsonException || ex is ObjectDisposedException || ex is OperationCanceledException)
                 {
                     log.Debug("client read err=" + ex.GetType().Name + " client=" + client.Number);
                 }
 
                 client.Close();
-                lock (sync)
-                {
-                    clients.Remove(client);
-                    if (viewers.Contains(client))
-                    {
-                        Leave(client);
-                    }
+                await writing;
+                Disconnect(client);
+            }
+        }
 
-                    log.Info("client disconnected client=" + client.Number + " remaining=" + clients.Count);
+        private void Disconnect(Client client)
+        {
+            lock (sync)
+            {
+                if (!clients.Remove(client))
+                {
+                    return;
                 }
+
+                Leave(client);
+                log.Info("client disconnected client=" + client.Number + " remaining=" + clients.Count);
             }
         }
 
@@ -186,6 +193,11 @@ namespace AgShell.Live
                     PseudoConsoleSession? target;
                     lock (sync)
                     {
+                        if (!clients.Contains(client))
+                        {
+                            break;
+                        }
+
                         target = pty;
                         if (leader != client)
                         {
@@ -258,6 +270,11 @@ namespace AgShell.Live
                     // handleResize, a client other than a managed one takes a pane nobody leads.
                     lock (sync)
                     {
+                        if (!clients.Contains(client))
+                        {
+                            break;
+                        }
+
                         log.Debug("resize rows=" + (message.Rows ?? 24) + " cols=" + (message.Cols ?? 80) + " client=" + client.Number);
                         sizes[client] = (message.Cols ?? 80, message.Rows ?? 24);
                         if (leader is null && !client.Managed)
@@ -372,9 +389,12 @@ namespace AgShell.Live
                 terminal = new VtTerminal(message.Cols ?? 120, message.Rows ?? 30);
                 hasHadClient = true;
                 created = DateTime.UtcNow;
-                viewers.Add(client);
-                sizes[client] = (message.Cols ?? 120, message.Rows ?? 30);
-                leader = client;
+                if (clients.Contains(client))
+                {
+                    viewers.Add(client);
+                    sizes[client] = (message.Cols ?? 120, message.Rows ?? 30);
+                    leader = client;
+                }
             }
 
             try
@@ -428,7 +448,7 @@ namespace AgShell.Live
             lock (sync)
             {
                 // Under the lock new output waits, so the client gets the state first and nothing twice.
-                if (pty is null)
+                if (pty is null || !clients.Contains(client))
                 {
                     return false;
                 }
@@ -642,46 +662,22 @@ namespace AgShell.Live
         /// <summary>Queues a line for one client; its own writer sends it, so nothing here waits on a pipe under the lock.</summary>
         private static void Send(Client client, LiveMessage message)
         {
-            client.Outgoing.Writer.TryWrite(LiveJson.Serialize(message));
+            client.Output.Send(message);
         }
 
         private sealed class Client
         {
-            private readonly StreamWriter writer;
-
-            public Client(StreamWriter writer, int number)
+            public Client(Stream transport, int number, Action<Client> disconnected, long budget)
             {
-                this.writer = writer;
                 Number = number;
+                Output = new PeerOutput(transport, () => disconnected(this), budget);
             }
 
-            /// <summary>Which connection this is, in the log, where zmx names a client by its socket.</summary>
             public int Number { get; }
-
-            /// <summary>zmx's managed: the client leads only by asking and is told its lead.</summary>
             public bool Managed { get; set; }
-
-            /// <summary>What goes to the client, in order: a slow client only grows its own queue and never stalls the daemon.</summary>
-            public System.Threading.Channels.Channel<string> Outgoing { get; } = System.Threading.Channels.Channel.CreateUnbounded<string>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
-
-            public async Task WriteLoopAsync()
-            {
-                try
-                {
-                    await foreach (string line in Outgoing.Reader.ReadAllAsync())
-                    {
-                        await writer.WriteLineAsync(line);
-                    }
-                }
-                catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
-                {
-                }
-            }
-
-            public void Close()
-            {
-                Outgoing.Writer.TryComplete();
-            }
+            public PeerOutput Output { get; }
+            public Task WriteLoopAsync() => Output.RunAsync();
+            public void Close() => Output.Close();
         }
     }
 }

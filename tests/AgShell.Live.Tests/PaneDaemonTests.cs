@@ -689,6 +689,107 @@ namespace AgShell.Live.Tests
             return screen;
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task FailedOrOverflowingPeerLeavesLeadershipWithoutEndingTheShell(bool overflow)
+        {
+            await using Running running = Running.Start(peerByteBudget: 256 * 1024);
+            await using Peer healthy = await running.ConnectAsync();
+            healthy.Send(Open());
+            LiveMessage opened = await healthy.WaitAsync(message => message.Op == "opened");
+            await healthy.WaitAsync(message => message.Op == "leads" && message.Lead == "leader");
+            healthy.Send(new LiveMessage { Op = "write", Id = "pane", Data = "echo snapshot-kept-%OS%\r" });
+            await healthy.WaitOutputAsync("snapshot-kept-Windows_NT");
+
+            using DuplexGate slow = new DuplexGate();
+            Task served = running.Daemon.HandleClientAsync(slow);
+            slow.Send(new LiveMessage { Op = "attach", Id = "pane", Managed = true });
+            await healthy.WaitAsync(message => message.Op == "leads" && message.Lead == "follower");
+            await slow.Entered.Task.WaitAsync(Timeout);
+            if (overflow)
+            {
+                for (int index = 0; index < 40; index++)
+                {
+                    healthy.Send(new LiveMessage { Op = "inject", Id = "pane", Data = "\u001b[3J\u001b[2J\u001b[Hburst-" + index + new string('x', 8192) + "\r\n" });
+                    await healthy.WaitAsync(message => message.Op == "injected");
+                }
+            }
+            else
+            {
+                slow.Release.SetException(new IOException("write failed"));
+            }
+
+            await served.WaitAsync(Timeout);
+            healthy.Send(new LiveMessage { Op = "list", Request = 99 });
+            await healthy.WaitAsync(message => message.Op == "list" && message.Request == 99);
+            Assert.Contains(healthy.Messages, message => message.Op == "leads" && message.Lead == "unowned");
+            healthy.Send(new LiveMessage { Op = "attach", Id = "pane", Managed = true });
+            await healthy.WaitAsync(message => message.Op == "leads" && message.Lead == "leader");
+            healthy.Send(new LiveMessage { Op = "write", Id = "pane", Data = "echo shell-survived-%OS%\r" });
+            await healthy.WaitOutputAsync("shell-survived-Windows_NT");
+            await using Peer reattached = await running.ConnectAsync();
+            reattached.Send(new LiveMessage { Op = "attach", Id = "pane", Managed = true, Follow = true });
+            LiveMessage found = await reattached.WaitAsync(message => message.Op == "opened");
+            await reattached.WaitOutputAsync("shell-survived-Windows_NT");
+            Assert.Equal(opened.Pid, found.Pid);
+            Assert.True(found.Found);
+            Assert.True(slow.Disposed);
+        }
+
+        private sealed class DuplexGate : Stream
+        {
+            private readonly Channel<byte[]> incoming = Channel.CreateUnbounded<byte[]>();
+            private byte[]? current;
+            private int offset;
+            public readonly TaskCompletionSource Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly TaskCompletionSource Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public bool Disposed;
+
+            public void Send(LiveMessage message) => incoming.Writer.TryWrite(Encoding.UTF8.GetBytes(LiveJson.Serialize(message) + "\n"));
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (current is null || offset == current.Length)
+                {
+                    if (!await incoming.Reader.WaitToReadAsync(cancellationToken)) return 0;
+                    current = await incoming.Reader.ReadAsync(cancellationToken);
+                    offset = 0;
+                }
+
+                int count = Math.Min(buffer.Length, current.Length - offset);
+                current.AsMemory(offset, count).CopyTo(buffer);
+                offset += count;
+                return count;
+            }
+
+            public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                Entered.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Disposed = true;
+                incoming.Writer.TryComplete();
+                Release.TrySetResult();
+                base.Dispose(disposing);
+            }
+
+            public override bool CanRead => true;
+            public override bool CanWrite => true;
+            public override bool CanSeek => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override Task FlushAsync(CancellationToken token) => Task.CompletedTask;
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+        }
+
         [Fact]
         public void ADaemonNeedsItsPipe()
         {
@@ -703,21 +804,24 @@ namespace AgShell.Live.Tests
         /// <summary>A daemon served in the test's process on a pipe of its own.</summary>
         private sealed class Running : IAsyncDisposable
         {
-            private Running(string pipe, Task run)
+            private Running(string pipe, Task run, PaneDaemon daemon)
             {
                 Pipe = pipe;
                 Run = run;
+                Daemon = daemon;
             }
+
+            public PaneDaemon Daemon { get; }
 
             public string Pipe { get; }
 
             public Task Run { get; }
 
-            public static Running Start(TimeSpan? openGrace = null, LiveLog? log = null)
+            public static Running Start(TimeSpan? openGrace = null, LiveLog? log = null, long peerByteBudget = PeerOutput.ByteBudget)
             {
                 string pipe = NewPipeName();
-                PaneDaemon daemon = new PaneDaemon(pipe, openGrace, log);
-                return new Running(pipe, Task.Run(daemon.RunAsync));
+                PaneDaemon daemon = new PaneDaemon(pipe, openGrace, log) { PeerByteBudget = peerByteBudget };
+                return new Running(pipe, Task.Run(daemon.RunAsync), daemon);
             }
 
             public static string NewPipeName() => "agshell-live-test-" + Guid.NewGuid().ToString("N");

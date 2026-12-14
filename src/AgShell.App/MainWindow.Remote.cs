@@ -53,10 +53,6 @@ namespace AgShell.App
 
         /// <summary>Pages' titles as their views report them, by overlay id.</summary>
 
-        /// <summary>The line a pane's next shell runs, from session restart: its --command or the program it ran before.</summary>
-        private readonly Dictionary<PaneKey, string> restartLines = new Dictionary<PaneKey, string>();
-        private readonly Dictionary<PaneKey, string> restartDirectories = new Dictionary<PaneKey, string>();
-
         /// <summary>Reattaching panes whose fresh attach claims the lead, taken from a key or session lead, as agterm's reattach with the claim.</summary>
         private readonly HashSet<PaneKey> claiming = new HashSet<PaneKey>();
 

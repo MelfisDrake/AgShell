@@ -28,6 +28,8 @@ namespace AgShell.App
             return shells.ContainsKey(key);
         }
 
+        public object? Shell(PaneKey key) => shells.GetValueOrDefault(key);
+
         public void Start(PaneKey key, PtyStartOptions options)
         {
             LocalPane pane = new LocalPane(options);

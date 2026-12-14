@@ -99,6 +99,7 @@ namespace AgShell.App
             HadState = FirstRunWelcome.HasPriorState(dataDirectory);
             SettingsStore = new SettingsStore(Path.Combine(dataDirectory, "settings.json"));
             Settings = SettingsStore.Load();
+            launchRestoreModeKnown = SettingsStore.RestoreModeKnown;
             Integrations.Mode.ValidateSettings(Settings);
             MoveConfigFromStateDirectory();
             indexPath = Path.Combine(dataDirectory, "windows.json");
@@ -1141,8 +1142,7 @@ namespace AgShell.App
             Task.Run(() => LiveLog.Prune(ControlEndpoint.StateDirectory()));
             if (Settings.EffectiveRestoreMode != CommandRestore.Live)
             {
-                ConsumeLiveReset(null, claims);
-                ReapLive(new LiveDaemons(DaemonCopy), liveRequested: false, claims);
+                CleanupLiveLaunch(null, new LiveDaemons(DaemonCopy), false, claims);
                 Task.Run(DaemonCopy.Prune);
                 return;
             }
@@ -1150,8 +1150,7 @@ namespace AgShell.App
             if (liveUnavailableReason is not null)
             {
                 Log.Error("ZmxLaunch", "agshell-live.exe is missing beside the app");
-                ConsumeLiveReset(null, claims);
-                ReapLive(new LiveDaemons(DaemonCopy), liveRequested: true, claims);
+                CleanupLiveLaunch(null, new LiveDaemons(DaemonCopy), true, claims);
                 return;
             }
 
@@ -1160,9 +1159,18 @@ namespace AgShell.App
             liveOutdatedBefore = LiveBuildRecord.LaunchCutoff(LiveDaemonCopy.BundledBuildId, DataDirectory, DateTime.UtcNow);
             // agterm's LaunchOrchestration: a confirmed reset narrows its marker against the saved claims and ends its daemons
             // before any window opens a pane on them.
-            ConsumeLiveReset(daemons, claims);
-            ReapLive(daemons, liveRequested: true, claims);
+            CleanupLiveLaunch(daemons, daemons, true, claims);
             Task.Run(DaemonCopy.Prune);
+        }
+
+        private readonly bool launchRestoreModeKnown;
+
+        private void CleanupLiveLaunch(LiveDaemons? reset, LiveDaemons reap, bool liveRequested, LiveReset.ClaimWalk claims)
+        {
+            if (!LiveLaunchCleanup.Run(launchRestoreModeKnown, () => ConsumeLiveReset(reset, claims), () => ReapLive(reap, liveRequested, claims)))
+            {
+                Log.Error("ZmxLaunch", "skipping live launch cleanup because the restore mode could not be read or is unknown");
+            }
         }
 
         /// <summary>agterm's liveUnavailableReason: why this launch could not run live, checked in every mode; null when it can.</summary>

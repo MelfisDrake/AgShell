@@ -1502,7 +1502,9 @@ namespace AgShell.App
             }
 
             // agterm's RestartReplay: a program run again by a restart starts where it was running.
-            if (restartDirectories.Remove(key, out string? replayDirectory))
+            string paneIdentity = model.PaneIdFor(session.Id, key.Pane);
+            PaneRestart.Launch? restart = paneRestart?.TakeLaunch(session, key.Pane);
+            if (restart?.Directory is string replayDirectory)
             {
                 cwd = replayDirectory;
             }
@@ -1521,9 +1523,8 @@ namespace AgShell.App
 
                 // agterm's restorePlan, for a pane whose shell starts here: the session's command in place of the shell, or
                 // a line typed into it.
-                string? paneIdentity = session.PaneIds.GetValueOrDefault(key.Pane);
-                bool failedRestart = paneIdentity is not null && failedRestartLines.ContainsKey(paneIdentity);
-                RestorePlan? plan = key.Pane is PaneRole.Main or PaneRole.Split && liveDaemons is null && !restartLines.ContainsKey(key) && !failedRestart ? LaunchSeed(session, key.Pane, take: true) : null;
+                bool failedRestart = failedRestartLines.ContainsKey(paneIdentity);
+                RestorePlan? plan = key.Pane is PaneRole.Main or PaneRole.Split && liveDaemons is null && restart is null && !failedRestart ? LaunchSeed(session, key.Pane, take: true) : null;
                 if (plan?.Command is string planned)
                 {
                     host.Start(key, ShellProfiles.CreateCommandOptions(profile, planned, cwd, columns, rows, SessionEnvironment(key)));
@@ -1537,9 +1538,10 @@ namespace AgShell.App
                 // otherwise it is typed in, as ghostty's initial input.
                 bool live = liveDaemons is not null && key.Pane is PaneRole.Main or PaneRole.Split && !reattaching.Contains(key);
                 string? line = paneIdentity is not null && failedRestartLines.Remove(paneIdentity, out string? failedLine) ? failedLine
-                    : restartLines.Remove(key, out string? restartLine) ? restartLine : live ? LiveReplay(session, key.Pane) : plan?.Input;
+                    : restart is not null ? restart.Line : live ? LiveReplay(session, key.Pane) : plan?.Input;
                 string? replay = live && line is not null ? CommandRestore.ForShell(profile.Id, line) : null;
                 StartPane(key, ShellProfiles.CreateStartOptions(profile, cwd, columns, rows, SessionEnvironment(key), replay));
+                paneRestart?.RecordStarted(session, key.Pane, host.Shell(key));
                 PostState();
                 if (!live && line is not null)
                 {
@@ -2056,6 +2058,12 @@ namespace AgShell.App
 
         public void RestartSession(Guid sessionId, PaneRole pane)
         {
+            if (model.FindSession(sessionId) is Session restarting && restarting.PaneIds.GetValueOrDefault(pane) is string identity
+                && (paneRestart?.IsRestarting(identity) == true || failedLiveRestarts.Contains(identity)))
+            {
+                return;
+            }
+
             // A pane of another machine has no shell here to restart.
             if (model.FindSession(sessionId) is Session remoteRow && AppModel.IsRemotePane(remoteRow, pane))
             {
@@ -2096,10 +2104,15 @@ namespace AgShell.App
         /// </summary>
         public async Task<(string? Error, ControlRestartReceipt? Receipt)> RestartPaneAsync(Guid sessionId, PaneRole pane, string? command)
         {
-            PaneKey key = new PaneKey(sessionId, pane);
             if (model.FindSession(sessionId) is not Session session)
             {
                 return ("no such session", null);
+            }
+
+            string identity = model.PaneIdFor(sessionId, pane);
+            if (paneRestart?.IsRestarting(identity) == true || failedLiveRestarts.Contains(identity))
+            {
+                return ("the pane is already restarting", null);
             }
 
             if (session.LiveFailed(pane))
@@ -2107,126 +2120,37 @@ namespace AgShell.App
                 return await RestartFailedPaneAsync(session, pane, command);
             }
 
-            // agterm: a pane just created may not have its shell yet, so it is waited for up to five seconds; a pane with no
-            // shell running is refused rather than started anew. A live pane has pid 0 until its host says the shell opened.
-            DateTime asked = DateTime.UtcNow;
-            int? oldPid = null;
-            while (true)
-            {
-                if (host.ProcessId(key) is int running && running > 0)
-                {
-                    oldPid = running;
-                    break;
-                }
-
-                if (DateTime.UtcNow - asked >= TimeSpan.FromSeconds(5))
-                {
-                    return ("the pane's shell is not running", null);
-                }
-
-                await Task.Delay(100);
-            }
-
-            string? line;
-            string? directory = null;
-            List<string>? replayed = null;
-            int shell = oldPid.Value;
-            string? distribution = session.ProfileId.StartsWith(ShellProfiles.WslIdPrefix, StringComparison.Ordinal) ? session.ProfileId[ShellProfiles.WslIdPrefix.Length..] : null;
-            // agterm reads the foreground job before the kill: without it the restart could not tell when the old program is gone.
-            (RestartReplay.Observation Replay, List<ProcessTree.JobProcess> Job)? observed = distribution is not null
-                ? await ProcessTree.WslRestart(distribution, sessionId, Panes.Name(pane))
-                : await Task.Run(() => ProcessTree.WindowsForegroundJob(shell) is List<ProcessTree.JobProcess> job ? (command is null ? ProcessTree.WindowsReplay(shell) : default, job) : ((RestartReplay.Observation, List<ProcessTree.JobProcess>)?)null);
-            if (command is not null)
-            {
-                line = command;
-            }
-            else
-            {
-                // agterm's RestartReplay refusals, decided before anything ends.
-                (string? Line, string? Directory, string? Error) resolved = RestartReplay.Resolve(observed?.Replay ?? default, Library.ReadDenylist());
-                if (resolved.Error is not null)
-                {
-                    return (resolved.Error, null);
-                }
-
-                line = resolved.Line!;
-                directory = resolved.Directory;
-                replayed = SplitCommandLine(line);
-            }
-
-            if (observed?.Job is not List<ProcessTree.JobProcess> program)
-            {
-                return ("the process table cannot be read, so the old program could not be tracked; nothing was changed", null);
-            }
-
-            EndForRestart(sessionId, pane);
-            // agterm: the new shell starts only once the old program is gone, so it cannot meet a held port or lock.
-            bool ended = distribution is not null ? await ProcessTree.WslJobEnded(distribution, program) : await ProgramEndedAsync(program);
-            Session? now = model.FindSession(sessionId);
-            if (!ended)
-            {
-                if (now is not null)
-                {
-                    EndPane(now, key);
-                }
-
-                return ("the old shell ended (pid " + shell + ") but its program is still running; nothing was started and the pane was closed", null);
-            }
-
-            if (now is null || (pane == PaneRole.Split && !now.HasSplit) || host.ProcessId(key) is not null)
-            {
-                return ("the old shell ended (pid " + shell + ") and the pane changed during the restart; nothing was started", null);
-            }
-
-            restartLines[key] = line;
-            if (directory is not null)
-            {
-                restartDirectories[key] = directory;
-            }
-
-            StartAfterRestart(sessionId, pane);
-            DateTime started = DateTime.UtcNow;
-            while (DateTime.UtcNow - started < TimeSpan.FromSeconds(10))
-            {
-                await Task.Delay(100);
-                if (host.ProcessId(key) is int newPid && newPid > 0 && newPid != oldPid)
-                {
-                    return (null, new ControlRestartReceipt { PaneId = model.PaneIdFor(sessionId, pane), OldPid = oldPid, NewPid = newPid, ReplayedArgv = replayed });
-                }
-            }
-
-            restartLines.Remove(key);
-            restartDirectories.Remove(key);
-            return ("the old shell ended (pid " + shell + ") and no new one was observed", null);
+            return await Restarter.RunAsync(session, pane, identity, command);
         }
 
-        /// <summary>
-        /// agterm's programEnded: a second for the old foreground program to act on the console closing, then it is killed,
-        /// as a restart replaces it; false when it outlives the kill too.
-        /// </summary>
-        private static async Task<bool> ProgramEndedAsync(List<ProcessTree.JobProcess> job)
+        private PaneRestart? paneRestart;
+
+        private PaneRestart Restarter => paneRestart ??= new PaneRestart
         {
-            foreach ((TimeSpan grace, bool kills) in new[] { (TimeSpan.FromSeconds(1), true), (TimeSpan.FromMilliseconds(500), false) })
+            FindSession = model.FindSession,
+            Shell = host.Shell,
+            ProcessId = host.ProcessId,
+            Capture = async (session, pane, shell, command) =>
             {
-                DateTime deadline = DateTime.UtcNow + grace;
-                while (DateTime.UtcNow < deadline)
+                string? distribution = session.ProfileId.StartsWith(ShellProfiles.WslIdPrefix, StringComparison.Ordinal) ? session.ProfileId[ShellProfiles.WslIdPrefix.Length..] : null;
+                (RestartReplay.Observation Replay, List<ProcessTree.JobProcess> Job)? observed = distribution is not null
+                    ? await ProcessTree.WslRestart(distribution, session.Id, Panes.Name(pane))
+                    : await Task.Run(() => ProcessTree.WindowsForegroundJob(shell) is List<ProcessTree.JobProcess> job ? (command is null ? ProcessTree.WindowsReplay(shell) : default, job) : ((RestartReplay.Observation, List<ProcessTree.JobProcess>)?)null);
+                return observed is { } found ? new PaneRestart.Observation(found.Replay, found.Job, distribution) : null;
+            },
+            WaitForJob = (observed, current) => observed.Distribution is string distribution
+                ? ProcessTree.WslJobEnded(distribution, observed.Job, current) : PaneRestart.WaitForProgramAsync(current, () => ProcessTree.JobRunning(observed.Job), () => ProcessTree.EndJob(observed.Job), () => Task.Delay(100)),
+            Denylist = Library.ReadDenylist,
+            Stop = key => EndForRestart(key.SessionId, key.Pane),
+            Close = key =>
+            {
+                if (model.FindSession(key.SessionId) is Session session)
                 {
-                    if (!ProcessTree.JobRunning(job))
-                    {
-                        return true;
-                    }
-
-                    await Task.Delay(100);
+                    EndPane(session, key);
                 }
-
-                if (kills)
-                {
-                    ProcessTree.EndJob(job);
-                }
-            }
-
-            return !ProcessTree.JobRunning(job);
-        }
+            },
+            Start = key => StartAfterRestart(key.SessionId, key.Pane),
+        };
 
         public void SwapPaneShells(Guid sessionId)
         {
@@ -2357,10 +2281,6 @@ namespace AgShell.App
             endedThere.RemoveWhere(key => key.SessionId == sessionId);
             searchPanes.Remove(sessionId);
             claiming.RemoveWhere(key => key.SessionId == sessionId);
-            restartLines.Remove(new PaneKey(sessionId, PaneRole.Main));
-            restartLines.Remove(new PaneKey(sessionId, PaneRole.Split));
-            restartDirectories.Remove(new PaneKey(sessionId, PaneRole.Main));
-            restartDirectories.Remove(new PaneKey(sessionId, PaneRole.Split));
             reattaching.RemoveWhere(key => key.SessionId == sessionId);
             ReleaseRemoteClients(sessionId);
             Library.Pacer.Discard(new PaneKey(sessionId, PaneRole.Main));

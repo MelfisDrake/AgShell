@@ -251,19 +251,35 @@ namespace AgShell.App
         /// <summary>Types a line into a freshly started shell once it has shown its prompt and gone quiet, so it lands at the prompt.</summary>
         private async Task TypeAtPromptAsync(PaneKey key, string profileId, string command)
         {
+            object? shell = host.Shell(key);
+            PaneKey? Current() => shell is null ? null : host.KeyOf(shell);
             DateTime started = DateTime.UtcNow;
             while (DateTime.UtcNow - started < TimeSpan.FromSeconds(5))
             {
                 await Task.Delay(100);
+                if (Current() is not PaneKey current || model.FindSession(current.SessionId) is null)
+                {
+                    return;
+                }
+
+                key = current;
                 if (host.LastOutputAt(key) is DateTime last && DateTime.UtcNow - last > TimeSpan.FromMilliseconds(200) && EndsWithPrompt(host.OutputTail(key)))
                 {
                     break;
                 }
             }
 
-            host.Write(key, CommandRestore.ForShell(profileId, command));
+            if (Current() is not PaneKey target || model.FindSession(target.SessionId) is null)
+            {
+                return;
+            }
+
+            host.Write(target, CommandRestore.ForShell(profileId, command));
             await Task.Delay(Keystrokes.SubmitGap);
-            host.Write(key, "\r");
+            if (Current() is PaneKey submit && model.FindSession(submit.SessionId) is not null)
+            {
+                host.Write(submit, "\r");
+            }
         }
 
         /// <summary>Whether printed text ends like a shell prompt ($, #, > or %), once escape sequences are taken out.</summary>
