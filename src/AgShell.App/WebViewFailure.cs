@@ -17,13 +17,13 @@ namespace AgShell.App
                 Foreground = Brushes.White,
                 Margin = new Thickness(0, 0, 0, 16),
             });
-            Button retryButton = new Button { Content = Strings.T("Повторить попытку"), Margin = new Thickness(0, 0, 0, 8) };
+            Button retryButton = new Button { Content = Strings.T("Повторить попытку"), Foreground = Brushes.Black, Background = Brushes.WhiteSmoke, Margin = new Thickness(0, 0, 0, 8) };
             retryButton.Click += async (sender, args) => await retry();
             content.Children.Add(retryButton);
-            Button closeButton = new Button { Content = Strings.T("Закрыть") };
+            Button closeButton = new Button { Content = Strings.T("Закрыть"), Foreground = Brushes.Black, Background = Brushes.WhiteSmoke };
             closeButton.Click += (sender, args) => close();
             content.Children.Add(closeButton);
-            window.Content = content;
+            window.Content = new Border { Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x1A, 0x18)), Child = content };
         }
     }
 }
