@@ -156,7 +156,7 @@ namespace AgShell.Live
         }
 
         /// <summary>Applies one request; returns true when it ends the shell and the daemon.</summary>
-        private bool Handle(Client client, LiveMessage message)
+        internal bool Handle(Client client, LiveMessage message)
         {
             switch (message.Op)
             {
@@ -367,6 +367,11 @@ namespace AgShell.Live
             log.Info("creating session=" + pipeName + " pane=" + message.Id);
             lock (sync)
             {
+                if (!clients.Contains(client))
+                {
+                    return;
+                }
+
                 // zmx's create: the directory the shell starts in, the daemon's own when the window names none.
                 SetCwd(string.IsNullOrEmpty(message.Cwd) ? Environment.CurrentDirectory : message.Cwd);
             }
@@ -665,7 +670,7 @@ namespace AgShell.Live
             client.Output.Send(message);
         }
 
-        private sealed class Client
+        internal sealed class Client
         {
             public Client(Stream transport, int number, Action<Client> disconnected, long budget)
             {

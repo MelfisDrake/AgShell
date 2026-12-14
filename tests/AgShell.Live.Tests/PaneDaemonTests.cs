@@ -737,6 +737,26 @@ namespace AgShell.Live.Tests
             Assert.True(slow.Disposed);
         }
 
+        [Fact]
+        public async Task DisconnectedPeerCannotReplaceTheExistingShell()
+        {
+            await using Running running = Running.Start();
+            await using Peer healthy = await running.ConnectAsync();
+            healthy.Send(Open());
+            LiveMessage opened = await healthy.WaitAsync(message => message.Op == "opened");
+            using MemoryStream transport = new MemoryStream();
+            PaneDaemon.Client disconnected = new PaneDaemon.Client(transport, 99, _ => { }, PeerOutput.ByteBudget);
+            Assert.False(running.Daemon.Handle(disconnected, new LiveMessage
+            {
+                Op = "open", Id = "late", CommandLine = Guid.NewGuid().ToString("N") + ".exe",
+            }));
+            Assert.Equal(0, disconnected.Output.PendingBytes);
+            healthy.Send(new LiveMessage { Op = "list", Request = 100 });
+            LiveMessage listed = await healthy.WaitAsync(message => message.Op == "list" && message.Request == 100);
+            Assert.Equal(opened.Pid, Assert.Single(listed.Panes!).Pid);
+            Assert.False(running.Run.IsCompleted);
+        }
+
         private sealed class DuplexGate : Stream
         {
             private readonly Channel<byte[]> incoming = Channel.CreateUnbounded<byte[]>();
