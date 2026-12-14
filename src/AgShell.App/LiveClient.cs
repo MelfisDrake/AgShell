@@ -76,9 +76,45 @@ namespace AgShell.App
         private readonly System.Threading.Channels.Channel<string> outgoing = System.Threading.Channels.Channel.CreateUnbounded<string>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
         private int nextRequest;
         private Task? writing;
+        private Stream? outputPipe;
+        private bool closed;
+        private readonly Func<string, int, Stream> connect;
+
+        public LiveClient() : this(ConnectPipe)
+        {
+        }
+
+        internal LiveClient(Func<string, int, Stream> connect)
+        {
+            this.connect = connect;
+        }
+
+        internal static Stream ConnectPipe(string name, int timeout)
+        {
+            NamedPipeClientStream candidate = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            try
+            {
+                candidate.Connect(timeout);
+                PipeOwner.Verify(candidate);
+                return candidate;
+            }
+            catch
+            {
+                candidate.Dispose();
+                throw;
+            }
+        }
 
         /// <summary>The connection still stands: the daemon has not gone away and its pipe or ssh is open.</summary>
-        public bool Alive => writer is not null;
+        public bool Alive
+        {
+            get { lock (sync) { return writer is not null; } }
+        }
+
+        internal bool Closed
+        {
+            get { lock (sync) { return closed; } }
+        }
 
         /// <summary>A pane's end came from its daemon: the shell ended there, or the daemon had no shell to join.</summary>
         public bool PaneEnded { get; private set; }
@@ -109,38 +145,35 @@ namespace AgShell.App
         /// <summary>Connects to a running daemon's pipe, trying for up to the given time; false when it is not there.</summary>
         public bool Connect(string pipeName, TimeSpan wait)
         {
-            if (pipe is NamedPipeClientStream { IsConnected: true })
+            lock (sync)
             {
-                return true;
+                if (closed || pipe is not null)
+                {
+                    return !closed && writer is not null;
+                }
             }
 
             DateTime deadline = DateTime.UtcNow + wait;
             do
             {
-                NamedPipeClientStream candidate = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                Stream? candidate = null;
                 try
                 {
-                    candidate.Connect(100);
-                    PipeOwner.Verify(candidate);
+                    candidate = connect(pipeName, 100);
                     this.target = pipeName;
                     Log.Info("client loop session=" + pipeName);
-                    pipe = candidate;
-                    writer = new StreamWriter(candidate, new UTF8Encoding(false)) { AutoFlush = true };
-                    _ = Task.Run(ReadLoopAsync);
-                    StreamWriter target = writer;
-                    writing = Task.Run(() => WriteLoopAsync(target));
-                    return true;
+                    return StartConnection(candidate, candidate);
                 }
                 catch (Exception ex) when (ex is TimeoutException || ex is IOException || ex is UnauthorizedAccessException)
                 {
-                    candidate.Dispose();
+                    candidate?.Dispose();
                     if (DateTime.UtcNow >= deadline)
                     {
                         Log.Info("connect failed (" + ex.GetType().Name + ") session=" + pipeName);
                     }
                 }
             }
-            while (DateTime.UtcNow < deadline);
+            while (!Closed && DateTime.UtcNow < deadline);
 
             return false;
         }
@@ -151,6 +184,11 @@ namespace AgShell.App
         /// </summary>
         public bool ConnectThrough(string program, IEnumerable<string> arguments)
         {
+            if (Closed)
+            {
+                return false;
+            }
+
             ProcessStartInfo start = new ProcessStartInfo(program)
             {
                 UseShellExecute = false,
@@ -166,9 +204,10 @@ namespace AgShell.App
                 start.ArgumentList.Add(argument);
             }
 
+            Process? relay;
             try
             {
-                transport = Process.Start(start);
+                relay = Process.Start(start);
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
@@ -176,7 +215,7 @@ namespace AgShell.App
                 return false;
             }
 
-            if (transport is null)
+            if (relay is null)
             {
                 return false;
             }
@@ -184,24 +223,72 @@ namespace AgShell.App
             this.target = program + " " + string.Join(' ', start.ArgumentList);
             Log.Info("client loop relay=" + target);
 
-            pipe = transport.StandardOutput.BaseStream;
-            writer = new StreamWriter(transport.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
-            Process relay = transport;
-            _ = Task.Run(async () =>
+            if (!StartConnection(relay.StandardOutput.BaseStream, relay.StandardInput.BaseStream, relay))
             {
-                string? line;
-                while ((line = await relay.StandardError.ReadLineAsync()) is not null)
+                try
                 {
-                    if (line.Trim().Length > 0)
+                    if (!relay.HasExited)
                     {
-                        LastError = RemoteHosts.Reason(line);
+                        relay.Kill();
                     }
                 }
+                catch (InvalidOperationException)
+                {
+                }
+                finally
+                {
+                    relay.Dispose();
+                }
+
+                return false;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    string? line;
+                    while ((line = await relay.StandardError.ReadLineAsync()) is not null)
+                    {
+                        if (line.Trim().Length > 0)
+                        {
+                            LastError = RemoteHosts.Reason(line);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException || ex is InvalidOperationException)
+                {
+                }
             });
-            _ = Task.Run(ReadLoopAsync);
-            StreamWriter input = writer;
-            writing = Task.Run(() => WriteLoopAsync(input));
             return true;
+        }
+
+        private bool StartConnection(Stream input, Stream output, Process? relay = null)
+        {
+            StreamWriter sending = new StreamWriter(output, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
+            StreamReader receiving = new StreamReader(input, new UTF8Encoding(false), leaveOpen: true);
+            lock (sync)
+            {
+                if (!closed && pipe is null)
+                {
+                    pipe = input;
+                    outputPipe = output;
+                    transport = relay;
+                    writer = sending;
+                    writing = Task.Run(() => WriteLoopAsync(sending));
+                    _ = Task.Run(() => ReadLoopAsync(receiving));
+                    return true;
+                }
+            }
+
+            receiving.Dispose();
+            input.Dispose();
+            if (!ReferenceEquals(input, output))
+            {
+                output.Dispose();
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -375,7 +462,52 @@ namespace AgShell.App
             }
             catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
             {
+                CloseConnection();
             }
+            finally
+            {
+                DrainOutgoing();
+            }
+        }
+
+        private void DrainOutgoing()
+        {
+            while (outgoing.Reader.TryRead(out _))
+            {
+            }
+        }
+
+        private void CloseConnection()
+        {
+            Stream? input;
+            Stream? output;
+            lock (sync)
+            {
+                closed = true;
+                outgoing.Writer.TryComplete();
+                input = pipe;
+                output = outputPipe;
+                pipe = null;
+                outputPipe = null;
+                writer = null;
+                if (writing is null)
+                {
+                    DrainOutgoing();
+                }
+            }
+
+            input?.Dispose();
+            if (!ReferenceEquals(input, output))
+            {
+                output?.Dispose();
+            }
+
+        }
+
+        private async Task CloseAfterDrainAsync(Task pending)
+        {
+            await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(1)));
+            CloseConnection();
         }
 
         /// <summary>
@@ -386,7 +518,8 @@ namespace AgShell.App
 
         internal void Forget(RemotePane pane)
         {
-            bool empty;
+            Task? pending = null;
+            bool close;
             lock (sync)
             {
                 if (panes.TryGetValue(pane.Id, out RemotePane? current) && ReferenceEquals(current, pane))
@@ -394,24 +527,25 @@ namespace AgShell.App
                     panes.Remove(pane.Id);
                 }
 
-                empty = panes.Count == 0;
+                close = panes.Count == 0 && ClosesWhenEmpty;
+                if (close)
+                {
+                    closed = true;
+                    outgoing.Writer.TryComplete();
+                    pending = writing;
+                }
             }
 
-            if (empty && ClosesWhenEmpty)
+            if (close)
             {
-                outgoing.Writer.TryComplete();
-                // ssh's stdin closes too, so live proxy on the far side sees the end and ssh exits.
-                _ = (writing ?? Task.CompletedTask).ContinueWith(_ =>
+                if (pending is null)
                 {
-                    pipe?.Dispose();
-                    try
-                    {
-                        transport?.StandardInput.Close();
-                    }
-                    catch (Exception ex) when (ex is IOException || ex is InvalidOperationException || ex is ObjectDisposedException)
-                    {
-                    }
-                });
+                    CloseConnection();
+                }
+                else
+                {
+                    _ = CloseAfterDrainAsync(pending);
+                }
             }
         }
 
@@ -426,16 +560,16 @@ namespace AgShell.App
                 panes.Clear();
             }
 
-            outgoing.Writer.TryComplete();
+            CloseConnection();
             foreach (RemotePane pane in lost)
             {
                 pane.RaiseExited(code);
             }
         }
 
-        private async Task ReadLoopAsync()
+        private async Task ReadLoopAsync(StreamReader receiving)
         {
-            using StreamReader reader = new StreamReader(pipe!, new UTF8Encoding(false));
+            using StreamReader reader = receiving;
             try
             {
                 while (await reader.ReadLineAsync() is string line)
@@ -464,12 +598,12 @@ namespace AgShell.App
                 Log.Info("connection reset or broken pipe (" + ex.GetType().Name + ") session=" + target);
             }
 
+            CloseConnection();
             List<RemotePane> lost;
             lock (sync)
             {
                 lost = panes.Values.ToList();
                 panes.Clear();
-                writer = null;
             }
 
             foreach (RemotePane pane in lost)
@@ -536,13 +670,31 @@ namespace AgShell.App
 
         public void Dispose()
         {
-            pipe?.Dispose();
-            if (transport is { HasExited: false })
+            CloseConnection();
+            Process? relay;
+            lock (sync)
             {
-                transport.Kill();
+                relay = transport;
+                transport = null;
             }
 
-            transport?.Dispose();
+            if (relay is not null)
+            {
+                try
+                {
+                    if (!relay.HasExited)
+                    {
+                        relay.Kill();
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                finally
+                {
+                    relay.Dispose();
+                }
+            }
         }
     }
 

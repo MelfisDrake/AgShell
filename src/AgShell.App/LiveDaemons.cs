@@ -17,11 +17,17 @@ namespace AgShell.App
         private static readonly TimeSpan ReachWait = TimeSpan.FromMilliseconds(500);
 
         private readonly string stateDirectory = ControlEndpoint.StateDirectory();
-        private readonly LiveDaemonCopy copy;
+        private readonly Func<string, bool> start;
+        private readonly Func<string, int, System.IO.Stream> connect;
 
-        public LiveDaemons(LiveDaemonCopy copy)
+        public LiveDaemons(LiveDaemonCopy copy) : this(copy.Start, LiveClient.ConnectPipe)
         {
-            this.copy = copy;
+        }
+
+        internal LiveDaemons(Func<string, bool> start, Func<string, int, System.IO.Stream> connect)
+        {
+            this.start = start;
+            this.connect = connect;
         }
 
         /// <summary>
@@ -41,7 +47,7 @@ namespace AgShell.App
         /// </summary>
         public void Open(string paneId, PtyStartOptions options, Action<RemotePane> adopt)
         {
-            LiveClient client = new LiveClient { ClosesWhenEmpty = true };
+            LiveClient client = new LiveClient(connect) { ClosesWhenEmpty = true };
             client.Stopping += MarkEnding;
             RemotePane pane = client.Open(paneId, options);
             string pipe = PipeOf(paneId);
@@ -60,7 +66,7 @@ namespace AgShell.App
                 DateTime deadline = DateTime.UtcNow + StartWait;
                 while (DateTime.UtcNow < deadline)
                 {
-                    if (!copy.Start(pipe))
+                    if (client.Closed || !start(pipe))
                     {
                         break;
                     }
@@ -71,7 +77,10 @@ namespace AgShell.App
                     }
                 }
 
-                client.Abandon();
+                if (!client.Closed)
+                {
+                    client.Abandon();
+                }
             });
         }
 
@@ -82,7 +91,7 @@ namespace AgShell.App
         /// </summary>
         public void Rejoin(string paneId, int columns, int rows, bool follow, Action<RemotePane> adopt)
         {
-            LiveClient client = new LiveClient { ClosesWhenEmpty = true };
+            LiveClient client = new LiveClient(connect) { ClosesWhenEmpty = true };
             client.Stopping += MarkEnding;
             RemotePane pane = client.Attach(paneId, columns, rows, follow, borrowed: false);
             adopt(pane);
@@ -94,8 +103,11 @@ namespace AgShell.App
                     return;
                 }
 
-                pane.RaiseOutput("agshell: session is gone\r\n");
-                client.Abandon(1);
+                if (!client.Closed)
+                {
+                    pane.RaiseOutput("agshell: session is gone\r\n");
+                    client.Abandon(1);
+                }
             });
         }
 
