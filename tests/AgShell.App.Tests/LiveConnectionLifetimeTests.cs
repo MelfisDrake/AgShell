@@ -31,32 +31,29 @@ namespace AgShell.App.Tests
         {
             using OwnedStream stream = new OwnedStream();
             using ManualResetEventSlim release = new ManualResetEventSlim();
+            using CancellationTokenSource cancelConnect = new CancellationTokenSource();
             TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<object> adopted = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
             int starts = 0;
             Func<string, int, Stream> connect = (_, _) =>
             {
                 entered.TrySetResult();
-                if (!release.Wait(Deadline))
-                {
-                    throw new TimeoutException();
-                }
-
+                release.Wait(cancelConnect.Token);
                 return stream;
             };
             object daemons = New("LiveDaemons", (Func<string, bool>)(_ => { Interlocked.Increment(ref starts); return false; }), connect);
             MethodInfo open = daemons.GetType().GetMethod("Open")!;
             Delegate adopt = Adapt(open.GetParameters()[2].ParameterType, pane => adopted.SetResult(pane));
-            open.Invoke(daemons, new object[] { Guid.NewGuid().ToString(), new PtyStartOptions { CommandLine = "unused" }, adopt });
-            object pane = await adopted.Task.WaitAsync(Deadline);
-            object client = Field(pane, "client")!;
+            object? client = null;
             try
             {
+                open.Invoke(daemons, new object[] { Guid.NewGuid().ToString(), new PtyStartOptions { CommandLine = "unused" }, adopt });
+                object pane = await adopted.Task.WaitAsync(Deadline);
+                client = Field(pane, "client")!;
                 await entered.Task.WaitAsync(Deadline);
                 Call(pane, dispose ? "Dispose" : "Detach");
-                await Task.Delay(50);
                 release.Set();
-                await Task.Delay(150);
+                await stream.ClosedTask.WaitAsync(Deadline);
                 Task? writing = Field(client, "writing") as Task;
                 output.WriteLine($"late-open dispose={dispose} closed={stream.Closed} readPending={stream.ReadPending} writingComplete={writing?.IsCompleted} starts={starts}");
                 Assert.True(stream.Closed);
@@ -70,7 +67,8 @@ namespace AgShell.App.Tests
             finally
             {
                 release.Set();
-                ((IDisposable)client).Dispose();
+                cancelConnect.Cancel();
+                ((IDisposable?)client)?.Dispose();
             }
         }
 
@@ -327,6 +325,7 @@ namespace AgShell.App.Tests
         {
             private readonly TaskCompletionSource<int> readEnd = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource writeEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             private int offset;
             private byte[]? reply;
             private int disposed;
@@ -334,6 +333,7 @@ namespace AgShell.App.Tests
             public bool BlockWrites { get; init; }
             public bool FailWrites { get; init; }
             public bool Closed => Volatile.Read(ref disposed) != 0;
+            public Task ClosedTask => closed.Task;
             public int DisposeCount { get; private set; }
             public bool ReadPending { get; private set; }
             public StringBuilder Written { get; } = new StringBuilder();
@@ -405,6 +405,7 @@ namespace AgShell.App.Tests
                     DisposeCount++;
                     readEnd.TrySetException(new ObjectDisposedException(nameof(OwnedStream)));
                     writeEnd.TrySetException(new ObjectDisposedException(nameof(OwnedStream)));
+                    closed.TrySetResult();
                 }
 
                 base.Dispose(disposing);

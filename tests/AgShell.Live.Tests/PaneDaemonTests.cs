@@ -644,16 +644,13 @@ namespace AgShell.Live.Tests
             }
         }
 
-        // Startup DA1 belongs to ConPTY/PowerShell. Only after ready does the gate permit the query under test.
+        // Startup DA1 belongs to ConPTY. Only after ready does the gate permit the query under test.
         private sealed class DeviceAttributesProbe : IDisposable
         {
             private readonly string gate = Path.Combine(Path.GetTempPath(), "agshell-da1-" + Guid.NewGuid().ToString("N"));
 
-            public string CommandLine => "powershell.exe -NoProfile -Command \"$null = [Console]::KeyAvailable; " +
-                "[Console]::Write('probe-ready'); while (!(Test-Path -LiteralPath '" + gate.Replace("'", "''") + "')) { Start-Sleep -Milliseconds 20 }; " +
-                "[Console]::Write('probe-query' + [char]27 + '[c'); $got = ''; $end = [DateTime]::UtcNow.AddSeconds(4); " +
-                "while ([DateTime]::UtcNow -lt $end) { if ([Console]::KeyAvailable) { $got += [Console]::ReadKey($true).KeyChar } else { Start-Sleep -Milliseconds 20 } }; " +
-                "'got:' + ($got -replace [char]27, 'ESC') + ':end'; Start-Sleep 30\"";
+            public string CommandLine => "\"" + Path.Combine(AppContext.BaseDirectory, "AgShell.Live.Tests.exe") +
+                "\" device-attributes \"" + gate + "\"";
 
             public void Release() => File.WriteAllText(gate, string.Empty);
 

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace AgShell.Pty.Tests
 {
@@ -117,42 +118,66 @@ namespace AgShell.Pty.Tests
             Assert.InRange(output.IndexOf("replayed-3", StringComparison.Ordinal), 0, output.IndexOf("\u001b]7;", StringComparison.Ordinal));
         }
 
-        private static async Task<string> RunUntilAsync(PtyStartOptions options, string expected)
+        [Fact]
+        public async Task MissingOutputStillReleasesTheWorkingDirectory()
+        {
+            string working = Path.Combine(directory.FullName, "failure");
+            Directory.CreateDirectory(working);
+            await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => RunUntilAsync(
+                new PtyStartOptions { CommandLine = "cmd.exe /d /q", WorkingDirectory = working },
+                "output-that-the-fixture-never-writes", TimeSpan.FromMilliseconds(250)));
+            Directory.Delete(working);
+        }
+
+        private static async Task<string> RunUntilAsync(PtyStartOptions options, string expected, TimeSpan? timeout = null)
         {
             object sync = new object();
             StringBuilder output = new StringBuilder();
+            int answeredThrough = 0;
             using PseudoConsoleSession session = new PseudoConsoleSession(options);
             session.Output += chunk =>
             {
                 lock (sync)
                 {
                     output.Append(chunk);
+                    foreach (Match query in Regex.Matches(output.ToString(), "\u001b\\[(?:0?c|6n)"))
+                    {
+                        if (query.Index < answeredThrough) continue;
+                        session.Write(query.Value.EndsWith('c') ? "\u001b[?62;22c" : "\u001b[1;1R");
+                        answeredThrough = query.Index + query.Length;
+                    }
                 }
             };
             session.Start();
 
-            DateTime deadline = DateTime.UtcNow + Timeout;
-            while (true)
+            try
             {
-                string text;
-                lock (sync)
+                DateTime deadline = DateTime.UtcNow + (timeout ?? Timeout);
+                while (true)
                 {
-                    text = output.ToString();
-                }
+                    string text;
+                    lock (sync)
+                    {
+                        text = output.ToString();
+                    }
 
-                if (text.Contains(expected, StringComparison.OrdinalIgnoreCase))
-                {
-                    session.Dispose();
-                    await session.Exit.WaitAsync(Timeout);
-                    return text;
-                }
+                    if (text.Contains(expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return text;
+                    }
 
-                if (DateTime.UtcNow > deadline)
-                {
-                    Assert.Fail("Output did not contain '" + expected + "'. Output was: " + text);
-                }
+                    if (DateTime.UtcNow > deadline)
+                    {
+                        Assert.Fail("Output did not contain '" + expected + "'. Output was: " + text);
+                    }
 
-                await Task.Delay(50);
+                    await Task.Delay(50);
+                }
+            }
+            finally
+            {
+                session.Dispose();
+                await Task.WhenAll(session.Exit, session.Closed, session.OutputClosed).WaitAsync(Timeout);
             }
         }
     }

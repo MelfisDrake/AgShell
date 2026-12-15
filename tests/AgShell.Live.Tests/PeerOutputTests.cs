@@ -19,8 +19,9 @@ namespace AgShell.Live.Tests
         {
             using GateStream slow = new GateStream();
             using RecordingStream healthy = new RecordingStream();
+            using CancellationTokenSource deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             int detached = 0;
-            PeerOutput blocked = new PeerOutput(slow, () => Interlocked.Increment(ref detached));
+            PeerOutput blocked = new PeerOutput(slow, () => Interlocked.Increment(ref detached), timeout: Timeout.InfiniteTimeSpan);
             PeerOutput reader = new PeerOutput(healthy, () => { });
             Task stalled = blocked.RunAsync();
             Task draining = reader.RunAsync();
@@ -34,10 +35,10 @@ namespace AgShell.Live.Tests
                 submittedBytes += Encoding.UTF8.GetByteCount(LiveJson.Serialize(message)) + 1;
                 blocked.Send(message);
                 reader.Send(message);
-                await healthy.Written.WaitAsync(TimeSpan.FromSeconds(3));
+                await healthy.Written.WaitAsync(deadline.Token);
                 if (index == 0)
                 {
-                    await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    await slow.Entered.Task.WaitAsync(deadline.Token);
                 }
             }
 

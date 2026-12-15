@@ -76,26 +76,79 @@ namespace AgShell.Pty.Tests
             string root = Path.Combine(Path.GetTempPath(), "agshell-stderr-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             AgShell.Protocol.CommandStderrFile capture = AgShell.Protocol.CommandStderrFile.TryCreate()!;
+            Process? parent = null;
+            Process? descendant = null;
             try
             {
                 string done = Path.Combine(root, "done");
-                string child = Path.Combine(root, "child.ps1");
-                File.WriteAllText(child, "Start-Sleep -Milliseconds 800; [Console]::Error.WriteLine('late'); 'done' | Set-Content '" + done + "'");
-                using BackgroundCommand command = BackgroundCommand.Start(Shell("echo early 1>&2 & start /b \"\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + child + "\""), false, capture.Path);
+                ProcessStartInfo start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgShell.Pty.Tests.exe"),
+                    "stderr-parent \"" + root + "\"") { WorkingDirectory = root };
+                using BackgroundCommand command = BackgroundCommand.Start(start, false, capture.Path);
+                try { parent = Process.GetProcessById(command.Id); }
+                catch (ArgumentException) { }
+                Assert.Null(command.ErrorCaptureFailure);
                 Assert.Equal(0, await command.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+                descendant = StderrDescendant(root);
+                Assert.NotNull(descendant);
+                Assert.False(descendant.HasExited);
                 string tail = Encoding.UTF8.GetString(capture.Consume(16384));
                 Assert.Contains("early", tail);
                 Assert.DoesNotContain("late", tail);
-                DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-                while (!File.Exists(done) && DateTime.UtcNow < deadline) await Task.Delay(25);
-                Assert.True(File.Exists(done));
+                Assert.False(File.Exists(capture.Path));
+                File.WriteAllText(Path.Combine(root, "release"), string.Empty);
+                await descendant.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(0, descendant.ExitCode);
+                Assert.Equal("done", File.ReadAllText(done));
                 Assert.False(File.Exists(capture.Path));
             }
             finally
             {
+                if (parent is not null)
+                {
+                    if (!parent.HasExited)
+                    {
+                        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "AgShell.Pty.Tests.exe"), parent.MainModule?.FileName, ignoreCase: true);
+                        parent.Kill();
+                    }
+
+                    await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    parent.Dispose();
+                }
+
+                descendant ??= StderrDescendant(root);
+                if (descendant is not null)
+                {
+                    if (!descendant.HasExited) descendant.Kill();
+                    await descendant.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    descendant.Dispose();
+                }
+
                 capture.Dispose();
                 Directory.Delete(root, true);
             }
+        }
+
+        private static Process? StderrDescendant(string root)
+        {
+            string identity = Path.Combine(root, "child-process");
+            if (!File.Exists(identity)) return null;
+            string[] fields = File.ReadAllLines(identity);
+            if (fields.Length != 2 || !int.TryParse(fields[0], out int pid) || !long.TryParse(fields[1], out long started)) return null;
+            Process child;
+            try { child = Process.GetProcessById(pid); }
+            catch (ArgumentException) { return null; }
+            try
+            {
+                if (!child.HasExited && child.StartTime.ToUniversalTime().Ticks == started &&
+                    string.Equals(child.MainModule?.FileName, Path.Combine(AppContext.BaseDirectory, "AgShell.Pty.Tests.exe"), StringComparison.OrdinalIgnoreCase))
+                {
+                    return child;
+                }
+            }
+            catch (InvalidOperationException) { }
+
+            child.Dispose();
+            return null;
         }
 
         [Fact]

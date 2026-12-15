@@ -22,6 +22,51 @@ namespace AgShell.Pty.Tests
         {
             try
             {
+                if (args.Length == 2 && args[0] == "stderr-child")
+                {
+                    Console.WriteLine("ready");
+                    using CancellationTokenSource limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    while (!File.Exists(Path.Combine(args[1], "release")))
+                    {
+                        await Task.Delay(20, limit.Token);
+                    }
+
+                    Console.Error.WriteLine("late");
+                    await File.WriteAllTextAsync(Path.Combine(args[1], "done"), "done");
+                    return 0;
+                }
+
+                if (args.Length == 2 && args[0] == "stderr-parent")
+                {
+                    Console.Error.WriteLine("early");
+                    ProcessStartInfo start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgShell.Pty.Tests.exe"))
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                    };
+                    start.ArgumentList.Add("stderr-child");
+                    start.ArgumentList.Add(args[1]);
+                    using Process child = Process.Start(start)!;
+                    try
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(args[1], "child-process"),
+                            child.Id + "\n" + child.StartTime.ToUniversalTime().Ticks);
+                        if (await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) != "ready")
+                        {
+                            throw new InvalidOperationException("The stderr descendant did not become ready.");
+                        }
+
+                        return 0;
+                    }
+                    catch
+                    {
+                        if (!child.HasExited) child.Kill();
+                        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                        throw;
+                    }
+                }
+
                 if (args.Length == 1 && args[0] == "hold-input")
                 {
                     if (GetFileType(GetStdHandle(StandardInputHandle)) != PipeFileType)
