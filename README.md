@@ -6,14 +6,14 @@ A Windows terminal built for working with several coding agents at once: session
 
 AgShell is an independent Windows implementation in C# based on the model and command conventions of [umputun/agterm](https://github.com/umputun/agterm) (macOS, MIT), with selected adapted components, scripts and tests. AgShell is a separate project and name; it is not affiliated with or endorsed by agterm. See [third-party notices](THIRD-PARTY-NOTICES.md) for attribution.
 
-**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version 0.5.4 is prepared but unpublished. Releases 0.5.1–0.5.3 belong to the previous repository; their tags and downloads are not assets of this source repository. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
+**Status:** experimental 0.x software; public source is available at [MelfisDrake/AgShell](https://github.com/MelfisDrake/AgShell). Version 0.5.4 is published; 0.6.0 is prepared but unpublished. Releases 0.5.1–0.5.3 belong to the previous repository; their tags and downloads are not assets of this source repository. Verified usage is limited to Windows 11 x64 at 96 DPI. Back up your state and save shell work before upgrading. There is no support SLA or promise of compatibility across all systems.
 
 ## Installation
 
 Technical prerequisites: Windows x64 with ConPTY (Windows 10 1809+ API baseline), and the Microsoft Edge WebView2 Runtime. This is a technical baseline, not a Windows 10 support claim. The distributed self-contained build does not require a separate .NET SDK; building from source requires .NET SDK 10 and Node.js LTS.
 
-- **Installer** `agshell-0.5.4-setup.exe` is the planned asset name on the [Releases page](https://github.com/MelfisDrake/AgShell/releases); it is not yet available. Once published, it installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
-- **Portable** `agshell-0.5.4-win-x64.zip` is the planned asset name, not yet available: after publication, unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
+- **Installer** `agshell-0.5.4-setup.exe` is available on the [Releases page](https://github.com/MelfisDrake/AgShell/releases). It installs per user without administrator rights and adds `agshellctl` to PATH. Optionally installs the agent status hooks and the skill for Claude Code and Codex right away, and registers the AgShell event log (this one asks for administrator rights).
+- **Portable** `agshell-0.5.4-win-x64.zip` is available on the Releases page: unpack anywhere and run `agshell.exe`. `agshellctl` on PATH, the hooks and the skill are installed from the command palette (Ctrl+Shift+P): “Add agshellctl to PATH”, “Install the agent status hooks”, “Install the AgShell skill for Claude Code and Codex”. The welcome window offers the same on first launch. Running them again is safe: “Add agshellctl to PATH” also takes other folders holding `agshellctl.exe` off the user’s PATH, and off the system PATH after a Windows administrator prompt (only when it has any; cancelling the prompt changes nothing), so an older copy is not found first.
 
 When upgrading from published 0.3.0, save your work and back up your state. Close the old windows before explicitly stopping their shared `agshell.exe --host`; the installer cannot reliably replace the running legacy host. Its live processes do not transfer to 0.4.0. See the [live restoration notes](docs/agshellctl.md) for the preserved legacy pane ids.
 
@@ -39,7 +39,7 @@ Builds are unsigned; SmartScreen may warn about an unknown publisher. Verify the
 
 Uninstall removes the program, its shortcuts, Explorer entries and its directory from the user PATH. State, configuration, custom themes, hooks and skills are retained. Inactive daemon copies are removed; copies still in use remain under `%LOCALAPPDATA%\agshell\live` until they can be removed after their processes end.
 
-The development installer preserves the existing permissions of `AgShell.EventLog.dll` during upgrades, independently of the Event Log registration task. With that task disabled, it does not register the provider again, request elevation or add service read access that was absent. If permissions cannot be preserved, setup fails; if rollback cannot finish, the previous files and a separate security descriptor are retained for recovery. This fix has not been released.
+The development installer preserves the existing permissions of `AgShell.EventLog.dll` during upgrades, independently of the Event Log registration task. With that task disabled, it does not register the provider again, request elevation or add service read access that was absent. If permissions cannot be preserved, setup fails; if rollback cannot finish, the previous files and a separate security descriptor are retained for recovery. This fix is included in published 0.5.4.
 
 ## Release status and tested scope
 
@@ -47,9 +47,25 @@ Version and upgrade notes for earlier releases describe historical behavior. The
 
 Windows 10, other or mixed DPI, IME, accessibility, text scaling, high contrast, multiple monitors, sleep/logoff/reboot and the full graphics/transparency matrix remain unverified. Transparency without blur has known limitations. Earlier upgrade precautions above still apply. Compatible live daemons can preserve shells; incompatible builds require an explicit restart and process survival is not guaranteed.
 
-## 0.5.4 — prepared, unpublished
+## 0.6.0 — prepared, unpublished
 
-The accumulated changes are prepared for 0.5.4; no 0.5.4 tag, release or downloadable assets have been published.
+Version 0.6.0 is prepared but unpublished; its tag and downloads are not available yet.
+
+- Protect saved live processes when restoration settings cannot be trusted; keep pane restart identity stable across asynchronous work and pane moves.
+- Bound slow-peer output queues and release transports and queues on detach, connection failure and EOF.
+- Make Settings and Quick Terminal initialization, retry and closing safer; keep failure controls readable across themes.
+- Return output credits after the terminal parser consumes each frame. Independent native input keeps output acknowledgements responsive; normal process exit closes the native console and drains final output. Remote consumers are adopted before live attachment.
+- Flush terminal output on demand, removing empty periodic wakeups.
+
+Compatibility: this client requires flow v1 and native I/O v1. Published 0.5.4 and older daemons cannot be attached automatically. Save work and finish selected jobs using the old app before upgrading; create new terminals with the compatible app and daemon afterward. Resume agent conversations through the agent's supported mechanism. Replacing executables does not transfer running OS processes. Preserved pane IDs are not proof of attachment.
+
+Flow limits apply per pane/viewer to accounted payload, not total application RAM. A stalled viewer can slow the other viewers of the same pane. Ordered delivery applies during normal compatible flow; reconnect snapshots restore terminal state, not every raw byte from an interrupted connection.
+
+Selected managed/headless checks and one scoped real WebView main-window flow scenario passed before the final scheduler change; that scheduler has separate headless coverage. A product CPU percentage gain, fresh scheduler GUI coverage, Quick/remote GUI flows, Native AOT, release runtime 10.0.14, installer upgrade and the full OS/DPI/provider/uninstall matrix are not established by these checks. The release pipeline and published assets still require their own verification.
+
+## 0.5.4 release
+
+Version 0.5.4 was published from this repository. The following changes belong to that release.
 
 - Settings controls have associated names and descriptions in English and Russian. Numeric actions expose their purpose, value and units; status color and shape controls expose context, expanded state and selection. Existing commands and numeric limits are preserved.
 - The control pipe recovers from a client disconnecting before acceptance with Windows error 232, retaining ownership of its name and normal shutdown behavior.
