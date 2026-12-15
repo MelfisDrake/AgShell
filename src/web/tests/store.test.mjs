@@ -29,6 +29,7 @@ function harness(terminals = {}) {
   const scope = { exports: {}, require: name => modules[name] };
   vm.runInNewContext(compiled, scope);
   scope.exports.startHostConnection();
+  receive({ type: "outputFlow", version: 1 });
   return { store: scope.exports, receive, sent, appearances, outputs };
 }
 

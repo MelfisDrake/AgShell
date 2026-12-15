@@ -47,7 +47,7 @@ namespace AgShell.App
                     Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
                     {
                         Volatile.Write(ref flushQueued, 0);
-                        host.Flush(Post);
+                        host.Flush(PostPacket);
                     });
                 }
             };
@@ -425,14 +425,24 @@ namespace AgShell.App
             switch (message.GetProperty("type").GetString())
             {
                 case "ready":
+                    if (!message.TryGetProperty("outputFlow", out JsonElement outputFlow) || outputFlow.GetInt32() != OutputFlow.Version)
+                    {
+                        Log.Error("TerminalOutput", "quick renderer output flow version is unsupported");
+                        break;
+                    }
+                    Post(new { type = "outputFlow", version = OutputFlow.Version });
                     pageReady = true;
                     PostState();
                     library.BroadcastShortcuts();
+                    break;
+                case "outputConsumed":
+                    host.Acknowledge(message.GetProperty("streamId").GetString() ?? string.Empty, message.GetProperty("sequence").GetString() ?? string.Empty);
                     break;
                 case "shortcutState":
                     library.ReceiveShortcuts(message, window?.IsActive == true);
                     break;
                 case "attach":
+                    if (!pageReady) break;
                     int columns = message.GetProperty("cols").GetInt32();
                     int rows = message.GetProperty("rows").GetInt32();
                     if (Running)
@@ -571,7 +581,7 @@ namespace AgShell.App
                 return;
             }
 
-            host.Flush(Post);
+            host.Flush(PostPacket);
             host.Stop(Key);
             clipboard.Forget(Key);
             // The next shell is a new surface, which starts at the settings' size.
@@ -612,6 +622,11 @@ namespace AgShell.App
                     clipboardPrompt = ClipboardPrompts.Shared.FirstFor(this),
                 },
             });
+        }
+
+        private void PostPacket(PaneKey key, OutputPacket packet)
+        {
+            Post(new { type = "output", sessionId = Guid.Empty, pane = "quick", data = packet.Data, streamId = packet.StreamId, sequence = packet.Sequence });
         }
 
         private void Post(PaneKey key, string text)

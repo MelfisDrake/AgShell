@@ -1,3 +1,4 @@
+import { OutputConsumer } from "./outputFlow";
 import { ITheme, Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ISearchOptions, SearchAddon } from "@xterm/addon-search";
@@ -16,6 +17,7 @@ export function paneKey(sessionId: string, pane: Pane): string {
 }
 
 interface Entry {
+  output: OutputConsumer;
   sessionId: string;
   pane: Pane;
   term: Terminal;
@@ -71,6 +73,7 @@ const searchOptions: ISearchOptions = {
 };
 
 const entries = new Map<string, Entry>();
+const pendingOutput = new Map<string, { data: string; streamId?: string; sequence?: string }[]>();
 
 let theme: ITheme = { background: "#1b1a18", foreground: "#e6e1d7" };
 let fontFamily = '"Cascadia Mono", Consolas, monospace';
@@ -617,7 +620,8 @@ export function ensureTerminal(sessionId: string, pane: Pane): HTMLDivElement {
   term.loadAddon(fit);
   const search = new SearchAddon();
   term.loadAddon(search);
-  const entry: Entry = { sessionId, pane, term, fit, element, webgl: null, attached: false, search, results: { index: -1, count: 0 }, ownBackground: null, floating: false, backdrop: null, pasteEvents: false, stroke: null, composing: false, compositionStart: 0, programBackground: null, colorSchemeReports: false, kittyMain: new KittyFlagStack(), kittyAlt: new KittyFlagStack(), kittyHandled: false, kittyClipboardEnds: new OscTerminators(5522), cursorOverride: false, cursorHidden: false, cursorBlinkOverride: null };
+  const output = new OutputConsumer(term, (streamId, sequence) => send({ type: "outputConsumed", streamId, sequence }));
+  const entry: Entry = { output, sessionId, pane, term, fit, element, webgl: null, attached: false, search, results: { index: -1, count: 0 }, ownBackground: null, floating: false, backdrop: null, pasteEvents: false, stroke: null, composing: false, compositionStart: 0, programBackground: null, colorSchemeReports: false, kittyMain: new KittyFlagStack(), kittyAlt: new KittyFlagStack(), kittyHandled: false, kittyClipboardEnds: new OscTerminators(5522), cursorOverride: false, cursorHidden: false, cursorBlinkOverride: null };
   term.onRender(() => renderHollowCursor(entry));
   term.onScroll(() => renderHollowCursor(entry));
   term.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
@@ -650,6 +654,7 @@ export function ensureTerminal(sessionId: string, pane: Pane): HTMLDivElement {
     searchListeners.forEach((listener) => listener());
   });
   entries.set(key, entry);
+  drainPendingOutput(key);
   paint(entry, true);
 
   // The link under the pointer lights up as Ctrl (or Shift over a program reading the mouse) goes down or up.
@@ -959,6 +964,12 @@ export function attach(key: string): void {
 }
 
 function exchange(sessionId: string, first: Pane, second: Pane): void {
+  const firstKey = paneKey(sessionId, first), secondKey = paneKey(sessionId, second);
+  const firstPending = pendingOutput.get(firstKey), secondPending = pendingOutput.get(secondKey);
+  pendingOutput.delete(firstKey); pendingOutput.delete(secondKey);
+  if (firstPending) pendingOutput.set(secondKey, firstPending);
+  if (secondPending) pendingOutput.set(firstKey, secondPending);
+
   const a = entries.get(paneKey(sessionId, first));
   const b = entries.get(paneKey(sessionId, second));
   entries.delete(paneKey(sessionId, first));
@@ -993,6 +1004,7 @@ export function reattach(key: string): void {
   if (!entry) {
     return;
   }
+  entry.output.reset();
   entry.term.reset();
   entry.cursorHidden = false;
   entry.cursorOverride = false;
@@ -1260,18 +1272,38 @@ export function onSearchResults(listener: () => void): () => void {
   return () => searchListeners.delete(listener);
 }
 
-export function writeOutput(key: string, data: string): void {
+export function writeOutput(key: string, data: string, streamId?: string, sequence?: string): void {
   const entry = entries.get(key);
-  entry?.kittyClipboardEnds.scan(data);
-  entry?.term.write(data);
+  if (!entry) {
+    let waiting = pendingOutput.get(key) ?? [];
+    if (streamId !== undefined && sequence === "1" && waiting.some(packet => packet.streamId !== undefined && packet.streamId !== streamId)) {
+      waiting = waiting.filter(packet => packet.streamId === undefined);
+    }
+    const sameKind = waiting.filter(packet => (packet.streamId !== undefined) === (streamId !== undefined));
+    if (sameKind.length >= 16 || data.length > 16384 || sameKind.reduce((sum, packet) => sum + packet.data.length, data.length) > 262144) throw new Error("Unattached terminal output credit exceeded");
+    waiting.push({ data, streamId, sequence });
+    pendingOutput.set(key, waiting);
+    return;
+  }
+  entry.kittyClipboardEnds.scan(data);
+  if (streamId !== undefined && sequence !== undefined) entry.output.write(data, streamId, sequence);
+  else entry.term.write(data);
+}
+
+function drainPendingOutput(key: string): void {
+  const waiting = pendingOutput.get(key);
+  pendingOutput.delete(key);
+  for (const packet of waiting ?? []) writeOutput(key, packet.data, packet.streamId, packet.sequence);
 }
 
 export function disposeTerminal(key: string): void {
+  pendingOutput.delete(key);
   const entry = entries.get(key);
   if (!entry) {
     return;
   }
   entries.delete(key);
+  entry.output.close();
   entry.term.dispose();
   entry.element.remove();
 }

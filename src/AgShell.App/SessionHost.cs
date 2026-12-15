@@ -1,4 +1,4 @@
-using System.Text;
+using AgShell.Protocol;
 using AgShell.Core;
 using AgShell.Pty;
 
@@ -6,6 +6,8 @@ namespace AgShell.App
 {
     /// <summary>One terminal of a session.</summary>
     internal readonly record struct PaneKey(Guid SessionId, PaneRole Pane);
+
+    internal sealed record OutputPacket(string StreamId, string Sequence, string Data);
 
     /// <summary>
     /// Running shells keyed by session and pane. Use from the UI thread; output is buffered per shell and collected by <see cref="Flush"/>.
@@ -63,15 +65,15 @@ namespace AgShell.App
                 throw new InvalidOperationException("Pane is already running: " + key);
             }
 
-            RunningSession running = new RunningSession(pane) { Live = live };
-            pane.Output += text =>
+            RunningSession running = new RunningSession(pane, () => OutputPending?.Invoke()) { Live = live };
+            running.Flow.Stalled += () => Log.Notice("TerminalOutput", "terminal consumption stalled; output producer paused");
+            pane.Output += text => running.Append(text, null);
+            pane.Exited += code => _ = running.FinishAsync(() => Exited?.Invoke(running, code));
+            if (pane is RemotePane flowPane)
             {
-                if (running.Append(text))
-                {
-                    OutputPending?.Invoke();
-                }
-            };
-            pane.Exited += code => Exited?.Invoke(running, code);
+                flowPane.ConsumedOutput += (text, consumed) => running.Append(text, consumed);
+                flowPane.OutputReset += running.Reset;
+            }
             if (pane is RemotePane remote)
             {
                 remote.LeadChanged += lead => LeadChanged?.Invoke(running, lead);
@@ -168,6 +170,7 @@ namespace AgShell.App
         {
             if (shells.Remove(key, out RunningSession? running))
             {
+                running.Close();
                 running.Pane.Dispose();
             }
         }
@@ -177,6 +180,7 @@ namespace AgShell.App
         {
             if (shells.Remove(key, out RunningSession? running))
             {
+                running.Close();
                 running.Pane.Detach();
             }
         }
@@ -219,16 +223,18 @@ namespace AgShell.App
             }
         }
 
-        public void Flush(Action<PaneKey, string> post)
+        public void Flush(Action<PaneKey, OutputPacket> post)
         {
             foreach (KeyValuePair<PaneKey, RunningSession> pair in shells)
             {
-                string? text = pair.Value.Take();
-                if (text is not null)
-                {
-                    post(pair.Key, text);
-                }
+                while (pair.Value.Take() is OutputPacket packet) post(pair.Key, packet);
             }
+        }
+
+        public OutputAcknowledgement Acknowledge(string streamId, string sequence)
+        {
+            RunningSession? running = shells.Values.FirstOrDefault(item => item.StreamId == streamId);
+            return running?.Acknowledge(streamId, sequence) ?? OutputAcknowledgement.Ignored;
         }
 
         public void Dispose()
@@ -236,6 +242,7 @@ namespace AgShell.App
             // Window-owned shells end with the window; live ones stay with their daemons.
             foreach (RunningSession running in shells.Values)
             {
+                running.Close();
                 running.Pane.Detach();
             }
 
@@ -245,52 +252,98 @@ namespace AgShell.App
         private sealed class RunningSession
         {
             private readonly object sync = new object();
-            private readonly StringBuilder pending = new StringBuilder();
+            private readonly Queue<(OutputPacket Packet, Action? Consumed)> pending = new Queue<(OutputPacket, Action?)>();
+            private readonly Dictionary<string, Action?> inFlight = new Dictionary<string, Action?>();
+            private readonly Action wake;
+            private bool closed;
 
-            public RunningSession(IPaneProcess pane)
-            {
-                Pane = pane;
-            }
-
+            public RunningSession(IPaneProcess pane, Action wake) { Pane = pane; this.wake = wake; }
             public IPaneProcess Pane { get; }
-
-            /// <summary>The pane's shell is kept by a daemon of this machine, not reached through another's.</summary>
             public bool Live { get; init; }
-
-            /// <summary>The pane the shell currently sits in; it changes when panes are swapped or promoted.</summary>
             public PaneKey Key { get; set; }
-
             public DateTime? LastOutputAt { get; private set; }
-
             public string Tail { get; private set; } = string.Empty;
+            public string StreamId { get; private set; } = Guid.NewGuid().ToString("N");
+            public OutputFlow Flow { get; private set; } = new OutputFlow();
 
-            /// <summary>True when nothing was waiting before this text.</summary>
-            public bool Append(string text)
+            public void Append(string text, Action? consumed)
+            {
+                OutputFlow generation;
+                lock (sync) { generation = Flow; }
+                int offset = 0;
+                do
+                {
+                    int length = Math.Min(OutputFlow.ChunkCharacters, text.Length - offset);
+                    if (offset + length < text.Length && char.IsHighSurrogate(text[offset + length - 1])) length--;
+                    string? sequence = generation.ReserveAsync(length).GetAwaiter().GetResult();
+                    if (sequence is null) return;
+                    bool first;
+                    lock (sync)
+                    {
+                        if (closed || !ReferenceEquals(generation, Flow)) return;
+                        string chunk = text.Substring(offset, length);
+                        first = pending.Count == 0;
+                        pending.Enqueue((new OutputPacket(StreamId, sequence, chunk), offset + length == text.Length ? consumed : null));
+                        LastOutputAt = DateTime.UtcNow;
+                        string tail = Tail + chunk;
+                        Tail = tail.Length > 256 ? tail[^256..] : tail;
+                    }
+                    if (first) wake();
+                    offset += length;
+                }
+                while (offset < text.Length);
+            }
+
+            public OutputPacket? Take()
             {
                 lock (sync)
                 {
-                    bool first = pending.Length == 0;
-                    pending.Append(text);
-                    LastOutputAt = DateTime.UtcNow;
-                    string tail = Tail + text;
-                    Tail = tail.Length > 256 ? tail[^256..] : tail;
-                    return first;
+                    if (!pending.TryDequeue(out (OutputPacket Packet, Action? Consumed) item)) return null;
+                    inFlight.Add(item.Packet.Sequence, item.Consumed);
+                    Flow.Publish(item.Packet.Sequence);
+                    return item.Packet;
                 }
             }
 
-            public string? Take()
+            public OutputAcknowledgement Acknowledge(string streamId, string sequence)
+            {
+                Action? consumed = null;
+                OutputAcknowledgement result;
+                lock (sync)
+                {
+                    if (streamId != StreamId) return OutputAcknowledgement.Ignored;
+                    result = Flow.Acknowledge(sequence);
+                    if (result == OutputAcknowledgement.Accepted) inFlight.Remove(sequence, out consumed);
+                }
+                consumed?.Invoke();
+                return result;
+            }
+
+            public async Task FinishAsync(Action exited)
+            {
+                await Flow.Drained.ConfigureAwait(false);
+                lock (sync) { if (closed) return; }
+                exited();
+            }
+
+            public void Reset()
             {
                 lock (sync)
                 {
-                    if (pending.Length == 0)
-                    {
-                        return null;
-                    }
-
-                    string text = pending.ToString();
+                    if (closed) return;
+                    Flow.Close();
                     pending.Clear();
-                    return text;
+                    inFlight.Clear();
+                    Flow = new OutputFlow();
+                    Flow.Stalled += () => Log.Notice("TerminalOutput", "terminal consumption stalled; output producer paused");
+                    StreamId = Guid.NewGuid().ToString("N");
                 }
+            }
+
+            public void Close()
+            {
+                lock (sync) { closed = true; pending.Clear(); inFlight.Clear(); }
+                Flow.Close();
             }
         }
     }

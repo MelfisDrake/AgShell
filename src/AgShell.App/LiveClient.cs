@@ -34,7 +34,7 @@ namespace AgShell.App
         {
             pty = new PseudoConsoleSession(options);
             pty.Output += text => Output?.Invoke(text);
-            pty.Exited += code => Exited?.Invoke(code);
+            pty.Exited += code => _ = ReportExitedAsync(code);
         }
 
         public event Action<string>? Output;
@@ -42,6 +42,12 @@ namespace AgShell.App
         public event Action<int>? Exited;
 
         public int ProcessId => pty.ProcessId;
+
+        private async Task ReportExitedAsync(int code)
+        {
+            await pty.OutputClosed.ConfigureAwait(false);
+            Exited?.Invoke(code);
+        }
 
         public void Start() => pty.Start();
 
@@ -78,6 +84,8 @@ namespace AgShell.App
         private Task? writing;
         private Stream? outputPipe;
         private bool closed;
+        private readonly TaskCompletionSource<bool> flowReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool flowRequested;
         private readonly Func<string, int, Stream> connect;
 
         public LiveClient() : this(ConnectPipe)
@@ -303,7 +311,7 @@ namespace AgShell.App
                 panes[id] = pane;
             }
 
-            Send(new LiveMessage { Op = "attach", Id = id, Cols = columns, Rows = rows, Follow = follow ? true : null, Managed = true });
+            Send(new LiveMessage { Op = "attach", FlowVersion = OutputFlow.Version, Id = id, Cols = columns, Rows = rows, Follow = follow ? true : null, Managed = true });
             return pane;
         }
 
@@ -322,6 +330,7 @@ namespace AgShell.App
             Send(new LiveMessage
             {
                 Op = "open",
+                FlowVersion = OutputFlow.Version,
                 Id = id,
                 CommandLine = options.CommandLine,
                 Cwd = options.WorkingDirectory,
@@ -457,10 +466,31 @@ namespace AgShell.App
             {
                 await foreach (string line in outgoing.Reader.ReadAllAsync())
                 {
+                    LiveMessage? message = LiveJson.Parse(line);
+                    if (message?.Op is "open" or "attach")
+                    {
+                        if (!flowRequested)
+                        {
+                            flowRequested = true;
+                            await target.WriteLineAsync(LiveJson.Serialize(new LiveMessage { Op = "flow", FlowVersion = OutputFlow.Version, Request = -1 }));
+                        }
+                        bool supported;
+                        try { supported = await flowReady.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
+                        catch (TimeoutException) { supported = false; }
+                        if (!supported)
+                        {
+                            LastError = "output-flow-v1-required: this daemon cannot acknowledge terminal consumption; its shell was left running";
+                            List<RemotePane> incompatible;
+                            lock (sync) { incompatible = panes.Values.ToList(); }
+                            foreach (RemotePane pane in incompatible) pane.RaiseOutput("agshell: " + LastError + "\r\n");
+                            CloseConnection();
+                            return;
+                        }
+                    }
                     await target.WriteLineAsync(line);
                 }
             }
-            catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
+            catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException)
             {
                 CloseConnection();
             }
@@ -481,9 +511,11 @@ namespace AgShell.App
         {
             Stream? input;
             Stream? output;
+            List<RemotePane> closing;
             lock (sync)
             {
                 closed = true;
+                closing = panes.Values.ToList();
                 outgoing.Writer.TryComplete();
                 input = pipe;
                 output = outputPipe;
@@ -496,6 +528,8 @@ namespace AgShell.App
                 }
             }
 
+            flowReady.TrySetResult(false);
+            foreach (RemotePane pane in closing) pane.CloseOutput();
             input?.Dispose();
             if (!ReferenceEquals(input, output))
             {
@@ -536,6 +570,7 @@ namespace AgShell.App
                 }
             }
 
+            pane.CloseOutput();
             if (close)
             {
                 if (pending is null)
@@ -563,6 +598,7 @@ namespace AgShell.App
             CloseConnection();
             foreach (RemotePane pane in lost)
             {
+                pane.CloseOutput();
                 pane.RaiseExited(code);
             }
         }
@@ -622,12 +658,26 @@ namespace AgShell.App
 
             switch (message.Op)
             {
+                case "flow" when message.Request == -1:
+                    flowReady.TrySetResult(message.FlowVersion == OutputFlow.Version);
+                    break;
                 case "opened" when pane is not null:
+                    if (message.FlowVersion != OutputFlow.Version || message.FlowId is not string flowId || !Guid.TryParseExact(flowId, "N", out _))
+                    {
+                        LastError = "invalid output flow negotiation";
+                        CloseConnection();
+                        break;
+                    }
+                    pane.BeginOutput(flowId);
                     pane.ProcessId = message.Pid ?? 0;
                     Opened?.Invoke(pane.Id, message.Found == true);
                     break;
                 case "output":
-                    pane?.RaiseOutput(message.Data ?? string.Empty);
+                    if (pane is not null && !pane.ReceiveOutput(message))
+                    {
+                        LastError = "invalid output credit or sequence";
+                        CloseConnection();
+                    }
                     break;
                 case "leads" when pane is not null:
                     pane.Lead = message.Lead;
@@ -638,6 +688,10 @@ namespace AgShell.App
                     PaneEnded = true;
                     Forget(pane);
                     pane.RaiseExited(message.Code ?? -1, processEnded: true);
+                    break;
+                case "injected" when message.Error is string injectionError:
+                    LastError = injectionError;
+                    Log.Warn("output injection rejected: " + injectionError);
                     break;
                 case "list":
                     TaskCompletionSource<List<LivePaneInfo>>? reply = null;
@@ -701,6 +755,12 @@ namespace AgShell.App
     internal sealed class RemotePane : IPaneProcess
     {
         private readonly LiveClient client;
+        private readonly object outputSync = new object();
+        private bool outputClosed;
+        private OutputFlow receiving = new OutputFlow();
+        private string? flowId;
+        public event Action<string, Action>? ConsumedOutput;
+        public event Action? OutputReset;
 
         public RemotePane(LiveClient client, string id)
         {
@@ -767,6 +827,51 @@ namespace AgShell.App
             client.Forget(this);
         }
 
+        internal void BeginOutput(string id)
+        {
+            lock (outputSync)
+            {
+                if (outputClosed) return;
+                receiving.Close();
+                receiving = new OutputFlow();
+                flowId = id;
+                OutputReset?.Invoke();
+            }
+        }
+
+        internal bool ReceiveOutput(LiveMessage message)
+        {
+            string text = message.Data ?? string.Empty;
+            OutputFlow generation;
+            string id;
+            string? sequence;
+            lock (outputSync)
+            {
+                if (outputClosed) return true;
+                if (flowId is null) return false;
+                if (message.FlowId != flowId) return true;
+                if (text.Length > OutputFlow.ChunkCharacters || !receiving.TryReserve(text.Length, out sequence)) return false;
+                if (sequence != message.FlowSequence) return false;
+                generation = receiving;
+                id = flowId;
+                generation.Publish(sequence!);
+            }
+            if (ConsumedOutput is Action<string, Action> handler)
+            {
+                handler(text, () =>
+                {
+                    if (generation.Acknowledge(sequence!) == OutputAcknowledgement.Accepted)
+                        client.Send(new LiveMessage { Op = "consumed", Id = Id, FlowId = id, FlowSequence = sequence });
+                });
+            }
+            else Output?.Invoke(text);
+            return true;
+        }
+
+        internal void CloseOutput()
+        {
+            lock (outputSync) { outputClosed = true; receiving.Close(); }
+        }
         internal void RaiseOutput(string text) => Output?.Invoke(text);
 
         internal void RaiseExited(int code, bool processEnded = false)

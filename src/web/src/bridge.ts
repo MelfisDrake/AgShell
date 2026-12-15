@@ -448,7 +448,8 @@ export type HostMessage =
   | { type: "captionKey"; kind: "keydown" | "keyup"; code: string; key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean }
   | { type: "toolbarAction"; id: string }
   | { type: "state"; state: AppState }
-  | { type: "output"; sessionId: string; pane: Pane; data: string }
+  | { type: "outputFlow"; version: number }
+  | { type: "output"; sessionId: string; pane: Pane; data: string; streamId?: string; sequence?: string }
   | { type: "restart"; sessionId: string; pane: Pane }
   | { type: "swap"; sessionId: string }
   | { type: "promote"; sessionId: string }
@@ -595,7 +596,8 @@ export type PageMessage =
   | { type: "shortcutState"; origin: string; sequence: number; reason: "key" | "reset" | "timer"; snapshot: ShortcutSnapshot }
   | { type: "menu"; menus: MenuView[]; colors: MenuColors }
   | { type: "menuClipboard"; text: string }
-  | { type: "ready" }
+  | { type: "ready"; outputFlow: 1 }
+  | { type: "outputConsumed"; streamId: string; sequence: string }
   | { type: "attach"; sessionId: string; pane: Pane; cols: number; rows: number }
   | { type: "input"; sessionId: string; pane: Pane; data: string; stroke?: KeyStroke | "text" }
   | { type: "resize"; sessionId: string; pane: Pane; cols: number; rows: number }

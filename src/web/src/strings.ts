@@ -1,6 +1,7 @@
 // English for the interface's Russian texts, keyed by the Russian as it stands in the code. Action names follow agterm's
 // palette; scripts/check-strings.mjs keeps this table complete.
 export const en: Record<string, string> = {
+  "Версия моста терминала несовместима. Требуется согласованная сборка приложения и страницы.": "The terminal bridge version is incompatible. Matching app and page builds are required.",
   "Уменьшить: {name}": "Decrease: {name}",
   "Увеличить: {name}": "Increase: {name}",
   "{n} пикс.": "{n} px",

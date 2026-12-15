@@ -267,7 +267,7 @@ namespace AgShell.App
         internal void KillLivePane(Guid sessionId, PaneRole pane)
         {
             PaneKey key = new PaneKey(sessionId, pane);
-            host.Flush(PostOutput);
+            host.Flush(PostOutputPacket);
             host.Stop(key);
             switch (pane)
             {

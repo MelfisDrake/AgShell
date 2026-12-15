@@ -290,9 +290,19 @@ function closeChromeOnDashboard(before: AppState | null, after: AppState): void 
 }
 
 export function startHostConnection(): void {
+  let outputFlowReady = false;
+  const incompatibleOutput = () => {
+    if (typeof document !== "undefined") document.body.textContent = t("Версия моста терминала несовместима. Требуется согласованная сборка приложения и страницы.");
+  };
+
   onHostMessage((message) => {
     switch (message.type) {
+      case "outputFlow":
+        outputFlowReady = message.version === 1;
+        if (!outputFlowReady) incompatibleOutput();
+        break;
       case "state":
+        if (!outputFlowReady) { incompatibleOutput(); break; }
         setLanguage(message.state.settings.uiLanguage);
         applyChrome(message.state);
         applyTerminalAppearance(message.state);
@@ -316,7 +326,8 @@ export function startHostConnection(): void {
         pasteInto(paneKey(message.sessionId, message.pane), message.text, message.clipboard === true, message.selection === true);
         break;
       case "output":
-        writeOutput(paneKey(message.sessionId, message.pane), message.data);
+        if (!outputFlowReady) { incompatibleOutput(); break; }
+        writeOutput(paneKey(message.sessionId, message.pane), message.data, message.streamId, message.sequence);
         break;
       case "restart":
         reattach(paneKey(message.sessionId, message.pane));
@@ -386,5 +397,5 @@ export function startHostConnection(): void {
         break;
     }
   });
-  send({ type: "ready" });
+  send({ type: "ready", outputFlow: 1 });
 }

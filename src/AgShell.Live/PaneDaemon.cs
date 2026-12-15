@@ -13,7 +13,7 @@ namespace AgShell.Live
     /// attached last with a claim, or the first to join a pane nobody leads. Output also feeds the pane's terminal state, which a client coming back gets instead of the output
     /// again, as zmx's re-attach; with no client the daemon answers the shell's DA queries itself. It leaves with the shell.
     /// </summary>
-    internal sealed class PaneDaemon
+    internal sealed partial class PaneDaemon
     {
         /// <summary>How long a daemon waits for its shell to be opened before it gives up.</summary>
         public static readonly TimeSpan DefaultOpenGrace = TimeSpan.FromSeconds(30);
@@ -36,6 +36,7 @@ namespace AgShell.Live
         private PseudoConsoleSession? pty;
         private VtTerminal? terminal;
         private bool hasPtyOutput;
+        private bool shellEnded;
         private bool hasHadClient;
         private string id = string.Empty;
         private Client? leader;
@@ -150,6 +151,7 @@ namespace AgShell.Live
                     return;
                 }
 
+                client.Requests.Cancel();
                 Leave(client);
                 log.Info("client disconnected client=" + client.Number + " remaining=" + clients.Count);
             }
@@ -160,11 +162,24 @@ namespace AgShell.Live
         {
             switch (message.Op)
             {
+                case "flow":
+                    client.NegotiatedFlow = message.FlowVersion == OutputFlow.Version;
+                    Send(client, new LiveMessage { Op = "flow", Request = message.Request, FlowVersion = client.NegotiatedFlow ? OutputFlow.Version : null, Error = client.NegotiatedFlow ? null : "output-flow-v1-required" });
+                    break;
+                case "consumed":
+                    if (client.Flow is PaneOutputStream flow && flow.Id == message.FlowId && flow.PaneId == message.Id && flow.Window.Acknowledge(message.FlowSequence ?? string.Empty) == OutputAcknowledgement.Invalid)
+                    {
+                        Send(client, new LiveMessage { Op = "error", Error = "invalid-output-ack" });
+                        client.Close();
+                    }
+                    break;
                 case "open":
+                    if (!PrepareOutput(client, message)) break;
                     Manage(client, message);
                     Open(client, message);
                     break;
                 case "attach":
+                    if (!PrepareOutput(client, message)) break;
                     Manage(client, message);
                     if (!Join(client, message.Cols ?? 120, message.Rows ?? 30, takeLead: message.Follow != true))
                     {
@@ -217,29 +232,7 @@ namespace AgShell.Live
                     target?.Write(input);
                     break;
                 case "inject":
-                    // agterm's zmx handleOutput: output from outside the shell, an OSC 52 clipboard set, goes into the pane's
-                    // terminal and to every terminal showing it, the shell not; the program then redraws, as after SIGWINCH.
-                    bool running;
-                    lock (sync)
-                    {
-                        running = pty is not null;
-                        terminal?.Write(message.Data ?? string.Empty);
-                        SetPwd();
-                        hasPtyOutput = true;
-                        screenRevision++;
-                        foreach (Client viewer in viewers)
-                        {
-                            Send(viewer, new LiveMessage { Op = "output", Id = id, Data = message.Data });
-                        }
-
-                        if (viewers.Count > 0 && LeaderSize() is { } size)
-                        {
-                            Repaint(size.Columns, size.Rows);
-                        }
-                    }
-
-                    // As agterm's zmx print, the sender learns whether the pane was there; the app's own inject ignores it.
-                    Send(client, new LiveMessage { Op = "injected", Id = message.Id, Found = running });
+                    StartInject(client, message);
                     break;
                 case "type":
                     // agterm's zmx handleType: automation typed into the pane without touching the lead, encoded for the
@@ -311,6 +304,10 @@ namespace AgShell.Live
                         Send(client, new LiveMessage { Op = "killed", Request = asked, Id = id });
                     }
 
+                    lock (sync)
+                    {
+                        foreach (Client attached in clients) attached.Flow?.Close();
+                    }
                     return true;
                 case "list":
                     List<LivePaneInfo> list = new List<LivePaneInfo>();
@@ -364,6 +361,16 @@ namespace AgShell.Live
                 return;
             }
 
+            lock (sync)
+            {
+                if (shellEnded)
+                {
+                    Send(client, new LiveMessage { Op = "opened", Id = message.Id, Found = false, Pid = 0 });
+                    Send(client, new LiveMessage { Op = "exited", Id = message.Id, Code = -1 });
+                    return;
+                }
+            }
+
             log.Info("creating session=" + pipeName + " pane=" + message.Id);
             lock (sync)
             {
@@ -386,7 +393,7 @@ namespace AgShell.Live
                 Environment = ShellEnvironment(message.Env),
             });
             started.Output += OnOutput;
-            started.Exited += OnExited;
+            started.Exited += code => _ = DrainExitedAsync(started, code);
             lock (sync)
             {
                 id = message.Id ?? string.Empty;
@@ -453,7 +460,7 @@ namespace AgShell.Live
             lock (sync)
             {
                 // Under the lock new output waits, so the client gets the state first and nothing twice.
-                if (pty is null || !clients.Contains(client))
+                if (pty is null || shellEnded || !clients.Contains(client))
                 {
                     return false;
                 }
@@ -469,7 +476,12 @@ namespace AgShell.Live
                 }
 
                 // Only a re-attach gets the state, not the first attach, so as not to interfere with the shell's start.
-                if (hasPtyOutput && hasHadClient && terminal?.Snapshot() is string state)
+                string? state = hasPtyOutput && hasHadClient ? terminal?.Snapshot() : null;
+                if (client.Flow is PaneOutputStream flow)
+                {
+                    flow.Replay(state);
+                }
+                else if (state is not null)
                 {
                     Send(client, new LiveMessage { Op = "output", Id = id, Data = state });
                 }
@@ -497,6 +509,7 @@ namespace AgShell.Live
         private void Leave(Client client)
         {
             viewers.Remove(client);
+            client.Flow?.Close();
             sizes.Remove(client);
             if (leader == client)
             {
@@ -609,35 +622,8 @@ namespace AgShell.Live
 
         private void OnOutput(string text)
         {
-            string replies = string.Empty;
-            lock (sync)
-            {
-                terminal?.Write(text);
-                SetPwd();
-                hasPtyOutput = true;
-                if (viewers.Count == 0)
-                {
-                    replies = DeviceAttributes.Respond(text);
-                }
-
-                screenRevision++;
-                foreach (Client viewer in viewers)
-                {
-                    Send(viewer, new LiveMessage { Op = "output", Id = id, Data = text });
-                }
-            }
-
-            if (replies.Length > 0)
-            {
-                try
-                {
-                    pty?.Write(replies);
-                }
-                catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException || ex is InvalidOperationException)
-                {
-                    log.Warn("device attributes reply failed err=" + ex.Message);
-                }
-            }
+            try { QueueOutputAsync(text, false).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
         }
 
         private void OnExited(int code)
@@ -667,7 +653,15 @@ namespace AgShell.Live
         /// <summary>Queues a line for one client; its own writer sends it, so nothing here waits on a pipe under the lock.</summary>
         private static void Send(Client client, LiveMessage message)
         {
-            client.Output.Send(message);
+            if (message.Op == "opened" && client.Flow is PaneOutputStream flow)
+            {
+                client.Output.Send(message with { FlowVersion = OutputFlow.Version, FlowId = flow.Id });
+                flow.Opened();
+            }
+            else
+            {
+                client.Output.Send(message);
+            }
         }
 
         internal sealed class Client
@@ -680,9 +674,13 @@ namespace AgShell.Live
 
             public int Number { get; }
             public bool Managed { get; set; }
+            public bool NegotiatedFlow { get; set; }
+            public PaneOutputStream? Flow { get; set; }
+            public int Injecting;
+            public CancellationTokenSource Requests { get; } = new CancellationTokenSource();
             public PeerOutput Output { get; }
             public Task WriteLoopAsync() => Output.RunAsync();
-            public void Close() => Output.Close();
+            public void Close() { Requests.Cancel(); Flow?.Close(); Output.Close(); }
         }
     }
 }

@@ -18,6 +18,14 @@ namespace AgShell.Protocol
 
         public string? Data { get; init; }
 
+        public int? FlowVersion { get; init; }
+
+        public string? FlowId { get; init; }
+
+        public string? FlowSequence { get; init; }
+
+        public string? Error { get; init; }
+
         public string? CommandLine { get; init; }
 
         public string? Cwd { get; init; }

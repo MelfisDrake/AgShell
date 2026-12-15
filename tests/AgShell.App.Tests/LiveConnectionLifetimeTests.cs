@@ -139,63 +139,14 @@ namespace AgShell.App.Tests
                 await ((Task)Field(client, "writing")!).WaitAsync(Deadline);
                 await WaitUntil(() => stream.Closed);
                 string[] lines = stream.Written.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                Assert.Equal(5, lines.Length);
-                Assert.Contains("hello", lines[3]);
-                Assert.Contains("detach", lines[4]);
+                Assert.Equal(6, lines.Length);
+                Assert.Contains("flow", lines[0]);
+                Assert.Contains("hello", lines[4]);
+                Assert.Contains("detach", lines[5]);
                 output.WriteLine($"normal-drain lines={lines.Length} disposed={stream.DisposeCount} readerPending={stream.ReadPending}");
             }
             finally
             {
-                ((IDisposable)client).Dispose();
-            }
-        }
-
-        [Fact]
-        public async Task LiveOutputStalledHostRetainsThenDrainsExactSequenceAcrossSwap()
-        {
-            using OwnedStream stream = new OwnedStream();
-            object client = New("LiveClient", (Func<string, int, Stream>)((_, _) => stream));
-            object pane = Call(client, "Attach", "pane", 80, 24, false, true)!;
-            object host = New("SessionHost");
-            Type keyType = App.GetType("AgShell.App.PaneKey")!;
-            object key = Activator.CreateInstance(keyType, Guid.NewGuid(), PaneRole.Main)!;
-            object swapped = Activator.CreateInstance(keyType, Guid.NewGuid(), PaneRole.Split)!;
-            Call(host, "StartRemote", key, pane);
-            int chunks = 256;
-            string chunk = "\u001b[32mПривет😀\u001b[0m\r\n" + new string('x', 4096);
-            string wire = System.Text.Json.JsonSerializer.Serialize(new { op = "output", id = "pane", data = chunk }) + "\n";
-            stream.Input = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(wire, chunks)));
-            try
-            {
-                Assert.True((bool)Call(client, "Connect", "owned", TimeSpan.Zero)!);
-                await WaitUntil(() => stream.ReadPending);
-                IDictionary shells = (IDictionary)Field(host, "shells")!;
-                object running = shells.Values.Cast<object>().Single();
-                StringBuilder pending = (StringBuilder)Field(running, "pending")!;
-                int expected = chunks * chunk.Length;
-                output.WriteLine($"host-stall chunks={chunks} chars={pending.Length} retainedUtf16PayloadBytes={2L * pending.Length} capacityChars={pending.Capacity}");
-                Assert.Equal(expected, pending.Length);
-                Call(host, "Swap", key, swapped);
-                StringBuilder delivered = new StringBuilder();
-                MethodInfo flush = host.GetType().GetMethod("Flush")!;
-                Delegate post = AdaptPair(flush.GetParameters()[0].ParameterType, (destination, text) =>
-                {
-                    Assert.Equal(swapped, destination);
-                    delivered.Append(text);
-                });
-                Stopwatch drain = Stopwatch.StartNew();
-                flush.Invoke(host, new object[] { post });
-                Assert.Equal(string.Concat(Enumerable.Repeat(chunk, chunks)), delivered.ToString());
-                Assert.Equal(0, pending.Length);
-                Assert.Equal("pane", Call(host, "DaemonPaneId", swapped));
-                Assert.Equal(true, Call(host, "IsRunning", swapped));
-                Assert.Same(pane, ((IDictionary)Field(client, "panes")!)["pane"]);
-                Assert.True((bool)client.GetType().GetProperty("Alive")!.GetValue(client)!);
-                output.WriteLine($"host-drain chars={delivered.Length} pending={pending.Length} capacityChars={pending.Capacity} elapsedMs={drain.Elapsed.TotalMilliseconds:F3} peer=unchanged");
-            }
-            finally
-            {
-                ((IDisposable)host).Dispose();
                 ((IDisposable)client).Dispose();
             }
         }
@@ -379,7 +330,7 @@ namespace AgShell.App.Tests
             private int offset;
             private byte[]? reply;
             private int disposed;
-            public byte[] Input { get; set; } = Array.Empty<byte>();
+            public byte[] Input { get; set; } = Encoding.UTF8.GetBytes("{\"op\":\"flow\",\"flowVersion\":1,\"request\":-1}\n");
             public bool BlockWrites { get; init; }
             public bool FailWrites { get; init; }
             public bool Closed => Volatile.Read(ref disposed) != 0;

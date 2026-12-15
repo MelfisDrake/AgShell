@@ -73,13 +73,19 @@ namespace AgShell.Live.Tests
             Assert.InRange(peer.PendingBytes, 5_000_000, PeerOutput.ByteBudget);
             peer.Close();
             await peer.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            StringBuilder received = new StringBuilder();
-            foreach (string line in Encoding.UTF8.GetString(stream.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            Assert.True(stream.TryGetBuffer(out ArraySegment<byte> buffered));
+            using MemoryStream payload = new MemoryStream(buffered.Array!, buffered.Offset, buffered.Count, writable: false);
+            using StreamReader reader = new StreamReader(payload, Encoding.UTF8);
+            int received = 0;
+            while (await reader.ReadLineAsync() is string line)
             {
-                received.Append(LiveJson.Parse(line)!.Data);
+                string data = LiveJson.Parse(line)!.Data!;
+                Assert.InRange(data.Length, 1, PeerOutput.ChunkCharacters);
+                Assert.True(state.AsSpan(received, data.Length).SequenceEqual(data.AsSpan()));
+                received += data.Length;
             }
 
-            Assert.Equal(state, received.ToString());
+            Assert.Equal(state.Length, received);
             Assert.Equal(0, peer.PendingBytes);
             output.WriteLine("snapshot UTF16 characters={0}; queued UTF8 bytes plus allocations={1}", state.Length, peer.PeakBytes);
         }

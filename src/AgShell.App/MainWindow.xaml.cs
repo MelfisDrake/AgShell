@@ -1142,6 +1142,12 @@ namespace AgShell.App
             switch (message.GetProperty("type").GetString())
             {
                 case "ready":
+                    if (!message.TryGetProperty("outputFlow", out JsonElement outputFlow) || outputFlow.GetInt32() != OutputFlow.Version)
+                    {
+                        Log.Error("TerminalOutput", "renderer output flow version is unsupported");
+                        break;
+                    }
+                    Post(new { type = "outputFlow", version = OutputFlow.Version });
                     pageReady = true;
                     flushTimer.Start();
                     PostState();
@@ -1157,6 +1163,10 @@ namespace AgShell.App
                     }
 
                     break;
+                case "outputConsumed":
+                    if (host.Acknowledge(GetOptionalString(message, "streamId") ?? string.Empty, GetOptionalString(message, "sequence") ?? string.Empty) == OutputAcknowledgement.Invalid)
+                        Log.Error("TerminalOutput", "invalid terminal consumption acknowledgement");
+                    break;
                 case "toolbarKeyHandled":
                     if (message.GetProperty("token").GetInt64() == toolbarPopoverToken) CloseToolbarPopover(true);
                     break;
@@ -1167,6 +1177,7 @@ namespace AgShell.App
                     Library.ReceiveShortcuts(message, IsActive);
                     break;
                 case "attach":
+                    if (!pageReady) break;
                     OnAttach(GetPane(message), message.GetProperty("cols").GetInt32(), message.GetProperty("rows").GetInt32());
                     break;
                 case "input":
@@ -2715,7 +2726,7 @@ namespace AgShell.App
             }
 
             bool lostLivePane = host.LostLivePane(shell);
-            host.Flush(PostOutput);
+            host.Flush(PostOutputPacket);
             if (lostLivePane)
             {
                 host.Detach(key);
@@ -3119,8 +3130,13 @@ namespace AgShell.App
             host.Flush((key, text) =>
             {
                 sinceFlush.Restart();
-                PostOutput(key, text);
+                PostOutputPacket(key, text);
             });
+        }
+
+        private void PostOutputPacket(PaneKey key, OutputPacket packet)
+        {
+            Post(new { type = "output", sessionId = key.SessionId, pane = Panes.Name(key.Pane), data = packet.Data, streamId = packet.StreamId, sequence = packet.Sequence });
         }
 
         private void PostOutput(PaneKey key, string text)
