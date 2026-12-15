@@ -39,10 +39,8 @@ namespace AgShell.App
         /// <summary>The panes running their session's command in this launch, and those holding its output after it ended (--wait).</summary>
         private readonly HashSet<PaneKey> commandRuns = new HashSet<PaneKey>();
         private readonly HashSet<PaneKey> commandHeld = new HashSet<PaneKey>();
-        private readonly DispatcherTimer flushTimer;
+        private readonly OutputFlushScheduler outputFlush;
         private readonly SwitcherEscape switcherEscape;
-        private readonly Stopwatch sinceFlush = Stopwatch.StartNew();
-        private int flushQueued;
         private readonly DispatcherTimer saveTimer;
         private readonly Task<IReadOnlyList<ShellProfile>> profilesTask;
         private readonly WindowEntry entry;
@@ -157,23 +155,7 @@ namespace AgShell.App
             ApplyPlacement(snapshot?.Window);
 
             switcherEscape = new SwitcherEscape(this, () => Post(new { type = "switcherEscape" }));
-            flushTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(10), DispatcherPriority.Normal, (sender, args) => FlushOutput(), Dispatcher);
-            // A keystroke's echo goes out at once instead of waiting for the timer, which Windows ticks every ~15 ms;
-            // a stream of output still leaves in timer-sized batches.
-            host.OutputPending += () =>
-            {
-                if (Interlocked.Exchange(ref flushQueued, 1) == 0)
-                {
-                    Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
-                    {
-                        Volatile.Write(ref flushQueued, 0);
-                        if (flushTimer.IsEnabled && sinceFlush.ElapsedMilliseconds >= 10)
-                        {
-                            FlushOutput();
-                        }
-                    });
-                }
-            };
+            outputFlush = new OutputFlushScheduler(host, Dispatcher, PostOutputPacket);
             saveTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (sender, args) => SaveNow(), Dispatcher);
             saveTimer.Stop();
 
@@ -1153,7 +1135,7 @@ namespace AgShell.App
                     }
                     Post(new { type = "outputFlow", version = OutputFlow.Version });
                     pageReady = true;
-                    flushTimer.Start();
+                    outputFlush.Start();
                     PostState();
                     Library.BroadcastShortcuts();
                     PostWindowActive();
@@ -3129,15 +3111,6 @@ namespace AgShell.App
             };
         }
 
-        private void FlushOutput()
-        {
-            host.Flush((key, text) =>
-            {
-                sinceFlush.Restart();
-                PostOutputPacket(key, text);
-            });
-        }
-
         private void PostOutputPacket(PaneKey key, OutputPacket packet)
         {
             Post(new { type = "output", sessionId = key.SessionId, pane = Panes.Name(key.Pane), data = packet.Data, streamId = packet.StreamId, sequence = packet.Sequence });
@@ -3240,7 +3213,7 @@ namespace AgShell.App
                 Library.Pacer.Discard(new PaneKey(session.Id, PaneRole.Split));
             }
             StopRemoteRows();
-            flushTimer.Stop();
+            outputFlush.Dispose();
             model.Seen -= ClearDeliveredBanners;
             Library.SettingsSaved -= OnSettingsSaved;
             Library.Appearance.AppearanceChanged -= OnSystemAppearanceChanged;
