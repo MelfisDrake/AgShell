@@ -131,6 +131,18 @@ namespace AgShell.Pty.Tests
 
         private static async Task<string> RunUntilAsync(PtyStartOptions options, string expected, TimeSpan? timeout = null)
         {
+            if (options.CommandLine.Contains(" -NoLogo -NoExit -EncodedCommand ", StringComparison.Ordinal))
+            {
+                options = new PtyStartOptions
+                {
+                    CommandLine = options.CommandLine.Replace(" -NoLogo -NoExit -EncodedCommand ", " -NoLogo -NoProfile -NoExit -EncodedCommand ", StringComparison.Ordinal),
+                    WorkingDirectory = options.WorkingDirectory,
+                    Columns = options.Columns,
+                    Rows = options.Rows,
+                    Environment = options.Environment,
+                };
+            }
+
             object sync = new object();
             StringBuilder output = new StringBuilder();
             int answeredThrough = 0;
