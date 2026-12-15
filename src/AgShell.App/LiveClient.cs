@@ -26,7 +26,12 @@ namespace AgShell.App
         void Detach();
     }
 
-    internal sealed class LocalPane : IPaneProcess
+    internal interface IInputFeedback
+    {
+        event Action<string>? InputRejected;
+    }
+
+    internal sealed class LocalPane : IPaneProcess, IInputFeedback
     {
         private readonly PseudoConsoleSession pty;
 
@@ -34,10 +39,13 @@ namespace AgShell.App
         {
             pty = new PseudoConsoleSession(options);
             pty.Output += text => Output?.Invoke(text);
+            pty.InputRejected += reason => InputRejected?.Invoke(reason);
             pty.Exited += code => _ = ReportExitedAsync(code);
         }
 
         public event Action<string>? Output;
+
+        public event Action<string>? InputRejected;
 
         public event Action<int>? Exited;
 
@@ -311,7 +319,7 @@ namespace AgShell.App
                 panes[id] = pane;
             }
 
-            Send(new LiveMessage { Op = "attach", FlowVersion = OutputFlow.Version, Id = id, Cols = columns, Rows = rows, Follow = follow ? true : null, Managed = true });
+            Send(new LiveMessage { Op = "attach", FlowVersion = OutputFlow.Version, IoVersion = 1, Id = id, Cols = columns, Rows = rows, Follow = follow ? true : null, Managed = true });
             return pane;
         }
 
@@ -330,7 +338,7 @@ namespace AgShell.App
             Send(new LiveMessage
             {
                 Op = "open",
-                FlowVersion = OutputFlow.Version,
+                FlowVersion = OutputFlow.Version, IoVersion = 1,
                 Id = id,
                 CommandLine = options.CommandLine,
                 Cwd = options.WorkingDirectory,
@@ -472,14 +480,14 @@ namespace AgShell.App
                         if (!flowRequested)
                         {
                             flowRequested = true;
-                            await target.WriteLineAsync(LiveJson.Serialize(new LiveMessage { Op = "flow", FlowVersion = OutputFlow.Version, Request = -1 }));
+                            await target.WriteLineAsync(LiveJson.Serialize(new LiveMessage { Op = "flow", FlowVersion = OutputFlow.Version, IoVersion = 1, Request = -1 }));
                         }
                         bool supported;
                         try { supported = await flowReady.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
                         catch (TimeoutException) { supported = false; }
                         if (!supported)
                         {
-                            LastError = "output-flow-v1-required: this daemon cannot acknowledge terminal consumption; its shell was left running";
+                            LastError = "output-flow-v1-required: this daemon lacks acknowledged output with independent native input; its shell was left running";
                             List<RemotePane> incompatible;
                             lock (sync) { incompatible = panes.Values.ToList(); }
                             foreach (RemotePane pane in incompatible) pane.RaiseOutput("agshell: " + LastError + "\r\n");
@@ -659,10 +667,10 @@ namespace AgShell.App
             switch (message.Op)
             {
                 case "flow" when message.Request == -1:
-                    flowReady.TrySetResult(message.FlowVersion == OutputFlow.Version);
+                    flowReady.TrySetResult(message.FlowVersion == OutputFlow.Version && message.IoVersion == 1);
                     break;
                 case "opened" when pane is not null:
-                    if (message.FlowVersion != OutputFlow.Version || message.FlowId is not string flowId || !Guid.TryParseExact(flowId, "N", out _))
+                    if (message.FlowVersion != OutputFlow.Version || message.IoVersion != 1 || message.FlowId is not string flowId || !Guid.TryParseExact(flowId, "N", out _))
                     {
                         LastError = "invalid output flow negotiation";
                         CloseConnection();
@@ -692,6 +700,9 @@ namespace AgShell.App
                 case "injected" when message.Error is string injectionError:
                     LastError = injectionError;
                     Log.Warn("output injection rejected: " + injectionError);
+                    break;
+                case "error" when pane is not null && message.Error is "native-input-queue-full" or "native-input-io-failed":
+                    pane.RaiseInputRejected(message.Error);
                     break;
                 case "list":
                     TaskCompletionSource<List<LivePaneInfo>>? reply = null;
@@ -752,7 +763,7 @@ namespace AgShell.App
         }
     }
 
-    internal sealed class RemotePane : IPaneProcess
+    internal sealed class RemotePane : IPaneProcess, IInputFeedback
     {
         private readonly LiveClient client;
         private readonly object outputSync = new object();
@@ -769,6 +780,8 @@ namespace AgShell.App
         }
 
         public event Action<string>? Output;
+
+        public event Action<string>? InputRejected;
 
         public event Action<int>? Exited;
 
@@ -794,6 +807,8 @@ namespace AgShell.App
 
         /// <summary>Attached from another machine's host: this side never ends its shell.</summary>
         public bool Borrowed { get; init; }
+
+        public void RaiseInputRejected(string reason) => InputRejected?.Invoke(reason);
 
         public void Write(string text) => client.Send(new LiveMessage { Op = "write", Id = Id, Data = text });
 

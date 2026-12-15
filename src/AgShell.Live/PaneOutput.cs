@@ -19,7 +19,7 @@ namespace AgShell.Live
                     log.Info("legacy output client=" + client.Number);
                     return client.Flow is null;
                 }
-                if (message.FlowVersion != OutputFlow.Version || !client.NegotiatedFlow)
+                if (message.FlowVersion != OutputFlow.Version || message.IoVersion != 1 || !client.NegotiatedFlow)
                 {
                     Send(client, new LiveMessage { Op = "error", Request = message.Request, Error = "output-flow-v1-required" });
                     client.Close();

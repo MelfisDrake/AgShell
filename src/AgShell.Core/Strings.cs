@@ -45,6 +45,9 @@ namespace AgShell.Core
 
         private static readonly Dictionary<string, string> EnglishTexts = new Dictionary<string, string>
         {
+            ["Ввод не принят"] = "Input was not accepted",
+            ["Терминал занят. Последний ввод не принят."] = "The terminal is busy. The last input was not accepted.",
+            ["Ошибка записи в терминал. Ввод мог быть отправлен частично."] = "Writing to the terminal failed. The input may have been sent partially.",
             ["Закрыть окно"] = "Close window",
             ["Развернуть окно"] = "Maximize window",
             ["Восстановить окно"] = "Restore window",

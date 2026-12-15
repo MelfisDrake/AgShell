@@ -330,7 +330,7 @@ namespace AgShell.App.Tests
             private int offset;
             private byte[]? reply;
             private int disposed;
-            public byte[] Input { get; set; } = Encoding.UTF8.GetBytes("{\"op\":\"flow\",\"flowVersion\":1,\"request\":-1}\n");
+            public byte[] Input { get; set; } = Encoding.UTF8.GetBytes("{\"op\":\"flow\",\"flowVersion\":1,\"ioVersion\":1,\"request\":-1}\n");
             public bool BlockWrites { get; init; }
             public bool FailWrites { get; init; }
             public bool Closed => Volatile.Read(ref disposed) != 0;

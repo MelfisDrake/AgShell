@@ -23,8 +23,8 @@ namespace AgShell.Pty.Tests
             session.Start();
 
             int exitCode = await session.Exit.WaitAsync(Timeout);
-            session.Dispose();
             await session.OutputClosed.WaitAsync(Timeout);
+            await session.Closed.WaitAsync(Timeout);
 
             Assert.Equal(0, exitCode);
             Assert.Contains("agshell-test-marker", collector.Text);

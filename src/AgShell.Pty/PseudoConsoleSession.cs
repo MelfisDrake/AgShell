@@ -15,6 +15,9 @@ namespace AgShell.Pty
 
         private readonly PtyStartOptions options;
         private readonly object sync = new object();
+        private readonly object resizeSync = new object();
+        private readonly PaneIoQueue io;
+        private readonly TaskCompletionSource closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<int> exit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource outputClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         private IntPtr pseudoConsole;
@@ -29,9 +32,17 @@ namespace AgShell.Pty
             ArgumentNullException.ThrowIfNull(options);
             ValidateSize(options.Columns, options.Rows);
             this.options = options;
+            io = new PaneIoQueue(WriteCore, ResizeCore);
+            io.Rejected += reason => InputRejected?.Invoke(reason);
         }
 
         public event Action<string>? Output;
+
+        public event Action<string>? InputRejected;
+
+        public Task Closed => closed.Task;
+
+        public PaneIoQueue InputQueue => io;
 
         public event Action<int>? Exited;
 
@@ -61,66 +72,89 @@ namespace AgShell.Pty
             waiter.Start();
         }
 
+        public bool TryWrite(string text, out Task completion) => io.TryWrite(text, out completion);
+
         public void Write(string text)
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            if (TryWrite(text, out Task completion)) _ = ObserveWriteAsync(completion);
+        }
+
+        private static async Task ObserveWriteAsync(Task completion)
+        {
+            try { await completion.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException) { }
+        }
+
+        private void WriteCore(string text)
+        {
+            FileStream stream;
             lock (sync)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                if (input is null)
-                {
-                    throw new InvalidOperationException("Session is not started.");
-                }
-
-                input.Write(bytes, 0, bytes.Length);
-                input.Flush();
+                stream = input ?? throw new InvalidOperationException("Session is not started.");
             }
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
         }
 
         public void Resize(int columns, int rows)
         {
             ValidateSize(columns, rows);
-            lock (sync)
-            {
-                ObjectDisposedException.ThrowIf(disposed, this);
-                if (pseudoConsole == IntPtr.Zero)
-                {
-                    throw new InvalidOperationException("Session is not started.");
-                }
+            io.Resize(columns, rows);
+        }
 
-                int hr = NativeMethods.ResizePseudoConsole(pseudoConsole, ToCoord(columns, rows));
-                Marshal.ThrowExceptionForHR(hr);
+        public void Repaint(int columns, int rows)
+        {
+            ValidateSize(columns, rows + 1);
+            io.Resize(columns, rows, repaint: true);
+        }
+
+        private void ResizeCore(int columns, int rows, bool repaint)
+        {
+            lock (resizeSync)
+            {
+                IntPtr handle;
+                lock (sync)
+                {
+                    ObjectDisposedException.ThrowIf(disposed, this);
+                    handle = pseudoConsole;
+                    if (handle == IntPtr.Zero) throw new InvalidOperationException("Session is not started.");
+                }
+                if (repaint) Marshal.ThrowExceptionForHR(NativeMethods.ResizePseudoConsole(handle, ToCoord(columns, rows + 1)));
+                Marshal.ThrowExceptionForHR(NativeMethods.ResizePseudoConsole(handle, ToCoord(columns, rows)));
             }
         }
 
         public void Dispose()
         {
+            IntPtr handle;
+            FileStream? stream;
             lock (sync)
             {
-                if (disposed)
-                {
-                    return;
-                }
-
+                if (disposed) return;
                 disposed = true;
-                if (pseudoConsole != IntPtr.Zero)
-                {
-                    // Closing the pseudo console ends the attached processes and closes the output pipe, which stops the reader.
-                    NativeMethods.ClosePseudoConsole(pseudoConsole);
-                    pseudoConsole = IntPtr.Zero;
-                }
-
-                input?.Dispose();
+                handle = pseudoConsole;
+                pseudoConsole = IntPtr.Zero;
+                stream = input;
                 input = null;
             }
-
-            if (!started)
+            io.Dispose();
+            if (started) _ = TerminateIfStillRunningAsync();
+            else outputClosed.TrySetResult();
+            _ = Task.Run(() =>
             {
-                outputClosed.TrySetResult();
-                return;
-            }
-
-            _ = TerminateIfStillRunningAsync();
+                try
+                {
+                    lock (resizeSync)
+                    {
+                        if (handle != IntPtr.Zero) NativeMethods.ClosePseudoConsole(handle);
+                    }
+                    stream?.Dispose();
+                    closed.TrySetResult();
+                }
+                catch (Exception ex) { closed.TrySetException(ex); }
+            });
         }
 
         // A process that had not attached to the pseudo console yet when it was closed keeps running on its own.
@@ -312,6 +346,7 @@ namespace AgShell.Pty
             }
 
             exit.TrySetResult(exitCode);
+            Dispose();
             Exited?.Invoke(exitCode);
         }
 

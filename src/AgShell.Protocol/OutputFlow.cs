@@ -123,15 +123,15 @@ namespace AgShell.Protocol
             {
                 while (true)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), abort.Token).ConfigureAwait(false);
-                    bool report;
+                    TimeSpan remaining;
                     lock (sync)
                     {
                         if (frames.Count == 0 || reported) { watching = false; return; }
-                        report = Stopwatch.GetElapsedTime(frames.Peek().CreatedAt) >= TimeSpan.FromSeconds(5);
-                        if (report) reported = true;
+                        remaining = TimeSpan.FromSeconds(5) - Stopwatch.GetElapsedTime(frames.Peek().CreatedAt);
+                        if (remaining <= TimeSpan.Zero) { reported = true; watching = false; }
                     }
-                    if (report) { Stalled?.Invoke(); return; }
+                    if (remaining <= TimeSpan.Zero) { Stalled?.Invoke(); return; }
+                    await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining, abort.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) { }

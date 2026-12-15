@@ -25,6 +25,8 @@ namespace AgShell.App
         /// <summary>Raised on a reader thread when a shell prints after all its output was taken.</summary>
         public event Action? OutputPending;
 
+        public event Action<object, string>? InputRejected;
+
         public bool IsRunning(PaneKey key)
         {
             return shells.ContainsKey(key);
@@ -66,6 +68,7 @@ namespace AgShell.App
             }
 
             RunningSession running = new RunningSession(pane, () => OutputPending?.Invoke()) { Live = live };
+            if (pane is IInputFeedback feedback) feedback.InputRejected += reason => InputRejected?.Invoke(running, reason);
             running.Flow.Stalled += () => Log.Notice("TerminalOutput", "terminal consumption stalled; output producer paused");
             pane.Output += text => running.Append(text, null);
             pane.Exited += code => _ = running.FinishAsync(() => Exited?.Invoke(running, code));

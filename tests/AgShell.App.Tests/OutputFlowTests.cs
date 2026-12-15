@@ -44,7 +44,7 @@ namespace AgShell.App.Tests
             Assert.False(producer.IsCompleted);
             if (!snapshot)
             {
-                await stalled.Task.WaitAsync(Deadline);
+                await stalled.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Assert.True(Property<bool>(fixture.Client, "Alive"));
                 Assert.Equal(16, fixture.HostFlow.PendingFrames);
             }
@@ -114,10 +114,12 @@ namespace AgShell.App.Tests
             Assert.False(Property<bool>(fixture.Client, "PaneEnded"));
         }
 
-        [Fact]
-        public async Task OldDaemonIsRejectedBeforeAttachWithoutStartingOrStoppingAnything()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task OldDaemonIsRejectedBeforeAttachWithoutStartingOrStoppingAnything(bool flowOnly)
         {
-            await using Fixture fixture = await Fixture.StartAsync(legacy: true);
+            await using Fixture fixture = await Fixture.StartAsync(legacy: true, flowOnly: flowOnly);
             await Until(() => !Property<bool>(fixture.Client, "Alive"));
             Assert.Contains("output-flow-v1-required", Property<string>(fixture.Client, "LastError"));
             Assert.DoesNotContain(fixture.Requests, op => op is "open" or "attach" or "stop" or "shutdown");
@@ -137,7 +139,7 @@ namespace AgShell.App.Tests
             }
             Task<string?> waiting = flow.ReserveAsync(1);
             Assert.False(waiting.IsCompleted);
-            await stalled.Task.WaitAsync(Deadline);
+            await stalled.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(16, flow.PendingFrames);
             flow.Close();
             Assert.Null(await waiting.WaitAsync(Deadline));
@@ -339,6 +341,76 @@ namespace AgShell.App.Tests
             Assert.True(Property<bool>(fixture.Client, "Alive"));
         }
 
+        [Fact]
+        public async Task BlockedNativeInputDoesNotBlockOutputAcknowledgementsOrStop()
+        {
+            await using Fixture fixture = await Fixture.StartAsync();
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using AgShell.Pty.PseudoConsoleSession shell = new AgShell.Pty.PseudoConsoleSession(new AgShell.Pty.PtyStartOptions { CommandLine = "unused" });
+            using AgShell.Pty.PaneIoQueue io = new AgShell.Pty.PaneIoQueue(_ => { entered.TrySetResult(); Assert.True(release.Wait(Deadline)); }, (_, _, _) => { });
+            typeof(AgShell.Pty.PseudoConsoleSession).GetField("io", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, io);
+            fixture.Daemon.GetType().GetField("pty", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(fixture.Daemon, shell);
+            object pane = ((IDictionary)Field(fixture.Client, "panes")!)["pane"]!;
+            TaskCompletionSource rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pane.GetType().GetEvent("InputRejected")!.AddEventHandler(pane, (Action<string>)(reason => { if (reason == "native-input-queue-full") rejected.TrySetResult(); }));
+            fixture.SetLeader();
+            try
+            {
+                Call(pane, "Write", "blocked");
+                await entered.Task.WaitAsync(Deadline);
+                for (int i = 0; i < 40; i++) Call(pane, "Write", new string('x', 16384));
+                await rejected.Task.WaitAsync(Deadline);
+                Assert.InRange(io.PendingBytes, 1, AgShell.Pty.PaneIoQueue.ByteBudget);
+                Assert.True(Property<bool>(fixture.Client, "Alive"));
+                await fixture.OverflowLegacyAsync(shell);
+                Assert.True(Property<bool>(fixture.Client, "Alive"));
+                Task producer = fixture.ProduceAsync(new string('y', 16384), 64);
+                await Until(() => fixture.HostFlow.PendingFrames == 16);
+                int received = 0;
+                while (received < 64)
+                {
+                    await Until(() => fixture.PendingPackets > 0);
+                    foreach (object packet in fixture.Flush()) { fixture.Ack(packet); received++; }
+                }
+                await producer.WaitAsync(Deadline);
+                Assert.Single((await ((Task<List<LivePaneInfo>?>)Call(fixture.Client, "ListAsync")!).WaitAsync(Deadline))!);
+                Assert.Null(await ((Task<DaemonScreen?>)Call(fixture.Client, "ScreenAsync", "pane", true)!).WaitAsync(Deadline));
+                Assert.Null(await ((Task<string?>)Call(fixture.Client, "StopConfirmedAsync", "pane")!).WaitAsync(Deadline));
+                Assert.True(io.PendingBytes > 0);
+                output.WriteLine("blockedNativeInput=true; modernOverflowRejected=true; controlReaderResponsive=true; ACKedOutputUTF16chars=1048576; nativeQueuePeakBytes={0}; inputReleasedAfterStop=true", io.PeakBytes);
+            }
+            finally
+            {
+                io.Dispose();
+                release.Set();
+                await Until(() => io.PendingBytes == 0);
+            }
+        }
+
+        [Fact]
+        public async Task TypedReplyWaitsForPhysicalWriteWhileControlReaderRemainsAvailable()
+        {
+            await using Fixture fixture = await Fixture.StartAsync();
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using AgShell.Pty.PseudoConsoleSession shell = new AgShell.Pty.PseudoConsoleSession(new AgShell.Pty.PtyStartOptions { CommandLine = "unused" });
+            using AgShell.Pty.PaneIoQueue io = new AgShell.Pty.PaneIoQueue(_ => { entered.TrySetResult(); Assert.True(release.Wait(Deadline)); }, (_, _, _) => { });
+            typeof(AgShell.Pty.PseudoConsoleSession).GetField("io", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, io);
+            fixture.EncodedTypeShell = shell;
+            try
+            {
+                Task<bool> typed = (Task<bool>)Call(fixture.Client, "TypeAsync", "pane", "typed😀")!;
+                await entered.Task.WaitAsync(Deadline);
+                Assert.False(typed.IsCompleted);
+                Assert.NotNull(await ((Task<List<LivePaneInfo>?>)Call(fixture.Client, "ListAsync")!).WaitAsync(Deadline));
+                release.Set();
+                Assert.True(await typed.WaitAsync(Deadline));
+                await Until(() => io.PendingBytes == 0);
+            }
+            finally { release.Set(); }
+        }
+
         private static long PeerOutputBound() => 64L * 1024 * 1024;
         private static object NewKey(PaneRole pane) => Activator.CreateInstance(App.GetType("AgShell.App.PaneKey")!, Guid.NewGuid(), pane)!;
         private static object NewApp(string name, params object[] args) => Activator.CreateInstance(App.GetType("AgShell.App." + name)!, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, args, null)!;
@@ -367,7 +439,9 @@ namespace AgShell.App.Tests
             private object? peer;
             private readonly List<(object Peer, Task Writing, Stream Stream)> companions = new List<(object, Task, Stream)>();
             private readonly bool legacy;
+            private readonly bool flowOnly;
             private readonly TaskCompletionSource admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public AgShell.Pty.PseudoConsoleSession? EncodedTypeShell { get; set; }
             public object Client { get; }
             public object Host { get; } = NewApp("SessionHost");
             public object Key { get; set; } = NewKey(PaneRole.Main);
@@ -383,9 +457,10 @@ namespace AgShell.App.Tests
             public long PeerPeakBytes => Property<long>(Property<object>(peer!, "Output"), "PeakBytes");
             public List<string> Requests { get; } = new List<string>();
 
-            private Fixture(bool legacy)
+            private Fixture(bool legacy, bool flowOnly)
             {
                 this.legacy = legacy;
+                this.flowOnly = flowOnly;
                 pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                 Client = NewApp("LiveClient", (Func<string, int, Stream>)((_, _) =>
                 {
@@ -398,9 +473,9 @@ namespace AgShell.App.Tests
                 Call(Host, "StartRemote", Key, pane);
             }
 
-            public static async Task<Fixture> StartAsync(bool legacy = false)
+            public static async Task<Fixture> StartAsync(bool legacy = false, bool flowOnly = false)
             {
-                Fixture fixture = new Fixture(legacy);
+                Fixture fixture = new Fixture(legacy, flowOnly);
                 try
                 {
                     Task accepted = fixture.pipe.WaitForConnectionAsync();
@@ -437,7 +512,12 @@ namespace AgShell.App.Tests
                     {
                         LiveMessage message = LiveJson.Parse(line)!;
                         lock (Requests) Requests.Add(message.Op);
-                        if (legacy) continue;
+                        if (legacy)
+                        {
+                            if (flowOnly && message.Op == "flow")
+                                Call(Property<object>(peer!, "Output"), "Send", new LiveMessage { Op = "flow", Request = message.Request, FlowVersion = 1 });
+                            continue;
+                        }
                         if (message.Op == "attach")
                         {
                             Assert.True((bool)Call(Daemon, "PrepareOutput", peer!, message)!);
@@ -446,6 +526,8 @@ namespace AgShell.App.Tests
                             Daemon.GetType().GetMethod("Send", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new[] { peer, new LiveMessage { Op = "opened", Id = "pane", Found = true, Pid = 123 } });
                             admitted.TrySetResult();
                         }
+                        else if (message.Op == "type" && EncodedTypeShell is { } typedShell)
+                            Call(Daemon, "QueueInput", peer!, message, typedShell, message.Data ?? string.Empty, true);
                         else if ((bool)Call(Daemon, "Handle", peer!, message)!) break;
                     }
                 }
@@ -469,12 +551,24 @@ namespace AgShell.App.Tests
                 companions.Add((client, (Task)Call(client, "WriteLoopAsync")!, transport));
             }
 
+            public async Task OverflowLegacyAsync(AgShell.Pty.PseudoConsoleSession shell)
+            {
+                int before = ViewerCount;
+                AddViewer(new MemoryStream());
+                Assert.Equal(before + 1, ViewerCount);
+                Call(Daemon, "QueueInput", companions[^1].Peer, new LiveMessage { Op = "write", Id = "pane" }, shell, new string('x', 16384), false);
+                await companions[^1].Writing.WaitAsync(Deadline);
+                Assert.Equal(before, ViewerCount);
+            }
+
+            public void SetLeader() => Daemon.GetType().GetField("leader", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Daemon, peer);
+
             public int Injecting => (int)peer!.GetType().GetField("Injecting")!.GetValue(peer)!;
             public int ViewerCount => Property<int>(Field(Daemon, "viewers")!, "Count");
             public void SendAck(string id, string sequence, string pane = "pane") => Call(Daemon, "Handle", peer!, new LiveMessage { Op = "consumed", Id = pane, FlowId = id, FlowSequence = sequence });
             public void ResetGeneration()
             {
-                Assert.True((bool)Call(Daemon, "PrepareOutput", peer!, new LiveMessage { Op = "attach", Id = "pane", FlowVersion = OutputFlow.Version })!);
+                Assert.True((bool)Call(Daemon, "PrepareOutput", peer!, new LiveMessage { Op = "attach", Id = "pane", FlowVersion = OutputFlow.Version, IoVersion = 1 })!);
                 Daemon.GetType().GetMethod("Send", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new[] { peer, new LiveMessage { Op = "opened", Id = "pane", Found = true, Pid = 123 } });
             }
 

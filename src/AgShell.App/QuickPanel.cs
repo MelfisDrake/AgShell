@@ -52,6 +52,10 @@ namespace AgShell.App
                 }
             };
             host.Exited += (shell, code) => Application.Current.Dispatcher.BeginInvoke(() => OnExited(shell));
+            host.InputRejected += (shell, reason) => Application.Current.Dispatcher.BeginInvoke(() =>
+            {
+                if (host.KeyOf(shell) is not null) library.NotifyApp("terminal-input", Strings.T("Ввод не принят"), reason == "native-input-queue-full" ? Strings.T("Терминал занят. Последний ввод не принят.") : Strings.T("Ошибка записи в терминал. Ввод мог быть отправлен частично."));
+            });
         }
 
         public bool Shown { get; private set; }

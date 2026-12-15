@@ -20,6 +20,8 @@ namespace AgShell.Protocol
 
         public int? FlowVersion { get; init; }
 
+        public int? IoVersion { get; init; }
+
         public string? FlowId { get; init; }
 
         public string? FlowSequence { get; init; }

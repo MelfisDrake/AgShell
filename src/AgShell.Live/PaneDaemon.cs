@@ -92,12 +92,16 @@ namespace AgShell.Live
             }
 
             log.Info("shutting down daemon session=" + pipeName);
+            PseudoConsoleSession? ending;
             lock (sync)
             {
-                pty?.Dispose();
+                ending = pty;
                 terminal?.Dispose();
                 terminal = null;
             }
+
+            ending?.Dispose();
+            if (ending is not null) await ending.Closed;
 
             // What was queued for the clients, the shell's end among it, gets a moment to reach them.
             await Task.Delay(TimeSpan.FromMilliseconds(300));
@@ -163,8 +167,8 @@ namespace AgShell.Live
             switch (message.Op)
             {
                 case "flow":
-                    client.NegotiatedFlow = message.FlowVersion == OutputFlow.Version;
-                    Send(client, new LiveMessage { Op = "flow", Request = message.Request, FlowVersion = client.NegotiatedFlow ? OutputFlow.Version : null, Error = client.NegotiatedFlow ? null : "output-flow-v1-required" });
+                    client.NegotiatedFlow = message.FlowVersion == OutputFlow.Version && message.IoVersion == 1;
+                    Send(client, new LiveMessage { Op = "flow", Request = message.Request, FlowVersion = client.NegotiatedFlow ? OutputFlow.Version : null, IoVersion = client.NegotiatedFlow ? 1 : null, Error = client.NegotiatedFlow ? null : "output-flow-v1-required" });
                     break;
                 case "consumed":
                     if (client.Flow is PaneOutputStream flow && flow.Id == message.FlowId && flow.PaneId == message.Id && flow.Window.Acknowledge(message.FlowSequence ?? string.Empty) == OutputAcknowledgement.Invalid)
@@ -229,7 +233,7 @@ namespace AgShell.Live
                     }
 
                     // Written outside the lock: a shell that does not read its input must not hold up its output.
-                    target?.Write(input);
+                    if (target is not null) QueueInput(client, message, target, input, typed: false);
                     break;
                 case "inject":
                     StartInject(client, message);
@@ -253,10 +257,10 @@ namespace AgShell.Live
                     bool accepted = shell is not null && keys is not null && keys.Length > 0 && Encoding.UTF8.GetByteCount(keys) <= TypeMax;
                     if (accepted)
                     {
-                        shell!.Write(keys!);
+                        QueueInput(client, message, shell!, keys!, typed: true);
                     }
 
-                    Send(client, new LiveMessage { Op = "typed", Request = message.Request, Id = message.Id, Found = accepted });
+                    if (!accepted) Send(client, new LiveMessage { Op = "typed", Request = message.Request, Id = message.Id, Found = false });
                     break;
                 case "resize":
                     // Only the leader sizes the pane: a second screen on it does not fight the first for rows. As zmx's
@@ -393,6 +397,7 @@ namespace AgShell.Live
                 Environment = ShellEnvironment(message.Env),
             });
             started.Output += OnOutput;
+            started.InputRejected += reason => log.Warn("native input rejected reason=" + reason);
             started.Exited += code => _ = DrainExitedAsync(started, code);
             lock (sync)
             {
@@ -607,6 +612,33 @@ namespace AgShell.Live
             screenRevision++;
         }
 
+        private void QueueInput(Client client, LiveMessage message, PseudoConsoleSession shell, string text, bool typed)
+        {
+            if (!shell.TryWrite(text, out Task completion))
+            {
+                if (typed || !client.InputCongested)
+                    Send(client, new LiveMessage { Op = typed ? "typed" : "error", Request = message.Request, Id = message.Id, Found = typed ? false : null, Error = "native-input-queue-full" });
+                client.InputCongested = true;
+                if (!client.NegotiatedFlow) client.Close();
+                return;
+            }
+            client.InputCongested = false;
+            _ = CompleteInputAsync(client, new LiveMessage { Op = message.Op, Request = message.Request, Id = message.Id }, completion, typed);
+        }
+
+        private async Task CompleteInputAsync(Client client, LiveMessage message, Task completion, bool typed)
+        {
+            try
+            {
+                await completion.ConfigureAwait(false);
+                if (typed) Send(client, new LiveMessage { Op = "typed", Request = message.Request, Id = message.Id, Found = true });
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
+            {
+                Send(client, new LiveMessage { Op = typed ? "typed" : "error", Request = message.Request, Id = message.Id, Found = typed ? false : null, Error = "native-input-io-failed" });
+            }
+        }
+
         /// <summary>
         /// A size change is ConPTY's only way to have the program redraw, as zmx's SIGWINCH on re-attach. The step is up and
         /// back: a step down with the cursor on the bottom row scrolls ConPTY's screen a row up and prints nothing, and the
@@ -616,8 +648,7 @@ namespace AgShell.Live
         {
             int width = columns ?? 120;
             int height = rows ?? 30;
-            pty?.Resize(width, height + 1);
-            pty?.Resize(width, height);
+            pty?.Repaint(width, height);
         }
 
         private void OnOutput(string text)
@@ -655,7 +686,7 @@ namespace AgShell.Live
         {
             if (message.Op == "opened" && client.Flow is PaneOutputStream flow)
             {
-                client.Output.Send(message with { FlowVersion = OutputFlow.Version, FlowId = flow.Id });
+                client.Output.Send(message with { FlowVersion = OutputFlow.Version, IoVersion = 1, FlowId = flow.Id });
                 flow.Opened();
             }
             else
@@ -675,6 +706,7 @@ namespace AgShell.Live
             public int Number { get; }
             public bool Managed { get; set; }
             public bool NegotiatedFlow { get; set; }
+            public bool InputCongested { get; set; }
             public PaneOutputStream? Flow { get; set; }
             public int Injecting;
             public CancellationTokenSource Requests { get; } = new CancellationTokenSource();

@@ -233,6 +233,10 @@ namespace AgShell.App
                 SyncWindowTitle();
             };
             host.Exited += (shell, code) => Dispatcher.BeginInvoke(() => OnShellExited(shell, code));
+            host.InputRejected += (shell, reason) => Dispatcher.BeginInvoke(() =>
+            {
+                if (host.KeyOf(shell) is not null) NotifyApp("terminal-input", Strings.T("Ввод не принят"), reason == "native-input-queue-full" ? Strings.T("Терминал занят. Последний ввод не принят.") : Strings.T("Ошибка записи в терминал. Ввод мог быть отправлен частично."));
+            });
             host.LeadChanged += (shell, leads) => Dispatcher.BeginInvoke(() =>
             {
                 if (host.KeyOf(shell) is PaneKey changed)
