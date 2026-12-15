@@ -1007,7 +1007,7 @@ namespace AgShell.App
             // join after the first follows, unless it is a takeover, which claims the lead.
             remoteClients[(session.Id, daemon)] = client;
             bool rejoined = !remoteJoined.Add(key);
-            host.StartRemote(key, client.Attach(daemon, columns, rows, follow: rejoined && !claiming.Contains(key)));
+            client.AttachAdopted(daemon, columns, rows, follow: rejoined && !claiming.Contains(key), borrowed: true, pane => host.StartRemote(key, pane));
             PostState();
         }
 

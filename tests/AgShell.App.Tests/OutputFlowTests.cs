@@ -18,6 +18,64 @@ namespace AgShell.App.Tests
         private static readonly Assembly App = typeof(MainWindow).Assembly;
         private static readonly Assembly Live = Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "agshell-live.dll"));
 
+        [Fact]
+        public async Task ConnectedAttachAdoptsBeforeImmediateOutputAndDrainsEveryCredit()
+        {
+            await using Fixture fixture = await Fixture.StartAsync(connectedOnly: true);
+            fixture.InitialOutput = "\u001b[32mпервый😀\u001b[0m\r\n";
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource adopting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            MethodInfo attach = fixture.Client.GetType().GetMethod("AttachAdopted", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Type callbackType = attach.GetParameters()[5].ParameterType;
+            ParameterExpression parameter = Expression.Parameter(callbackType.GenericTypeArguments[0]);
+            Action<object> adopt = pane =>
+            {
+                adopting.TrySetResult();
+                Assert.True(release.Wait(Deadline));
+                Call(fixture.Host, "StartRemote", fixture.Key, pane);
+            };
+            Delegate callback = Expression.Lambda(callbackType, Expression.Invoke(Expression.Constant(adopt), Expression.Convert(parameter, typeof(object))), parameter).Compile();
+            Task attaching = Task.Run(() => attach.Invoke(fixture.Client, new object[] { "pane", 80, 24, false, true, callback }));
+            try
+            {
+                await adopting.Task.WaitAsync(Deadline);
+                Assert.NotNull(await ((Task<List<LivePaneInfo>?>)Call(fixture.Client, "ListAsync")!).WaitAsync(Deadline));
+                lock (fixture.Requests) Assert.DoesNotContain("attach", fixture.Requests);
+                release.Set();
+                await attaching.WaitAsync(Deadline);
+                await Until(() => fixture.HostFlow.PendingFrames > 0);
+                string chunk = "следующий😀\r\n" + new string('x', 4096);
+                const int count = 32;
+                Task producer = fixture.ProduceAsync(chunk, count);
+                string expected = fixture.InitialOutput + string.Concat(Enumerable.Repeat(chunk, count));
+                StringBuilder received = new StringBuilder();
+                int frames = 0;
+                while (received.Length < expected.Length)
+                {
+                    await Until(() => fixture.PendingPackets > 0);
+                    foreach (object packet in fixture.Flush())
+                    {
+                        received.Append(Property<string>(packet, "Data"));
+                        Assert.Equal(OutputAcknowledgement.Accepted, fixture.Ack(packet));
+                        frames++;
+                    }
+                }
+                await producer.WaitAsync(Deadline);
+                await Until(() => fixture.DaemonFlow.PendingFrames == 0 && fixture.PeerPendingBytes == 0);
+                Assert.Equal(expected, received.ToString());
+                Assert.Equal(count + 1, frames);
+                Assert.Equal(0, fixture.ReceiverFlow.PendingBytes);
+                Assert.Equal(0, fixture.HostFlow.PendingBytes);
+                Assert.True(Property<bool>(fixture.Client, "Alive"));
+                output.WriteLine("connectedAttach=true; adoptionBeforeRequest=true; immediateFirstOutput=true; frames={0}; exactUnicodeAnsi=true; daemonFinal=0; receiverFinal=0; hostFinal=0; peerFinal=0", frames);
+            }
+            finally
+            {
+                release.Set();
+                await attaching.WaitAsync(Deadline);
+            }
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -456,8 +514,9 @@ namespace AgShell.App.Tests
             public long PeerPendingBytes => Property<long>(Property<object>(peer!, "Output"), "PendingBytes");
             public long PeerPeakBytes => Property<long>(Property<object>(peer!, "Output"), "PeakBytes");
             public List<string> Requests { get; } = new List<string>();
+            public string? InitialOutput { get; set; }
 
-            private Fixture(bool legacy, bool flowOnly)
+            private Fixture(bool legacy, bool flowOnly, bool connectedOnly)
             {
                 this.legacy = legacy;
                 this.flowOnly = flowOnly;
@@ -469,13 +528,16 @@ namespace AgShell.App.Tests
                     return stream;
                 }));
                 Daemon = Activator.CreateInstance(Live.GetType("AgShell.Live.PaneDaemon")!, new object?[] { pipeName, TimeSpan.FromSeconds(30), null })!;
-                object pane = Call(Client, "Attach", "pane", 80, 24, false, true)!;
-                Call(Host, "StartRemote", Key, pane);
+                if (!connectedOnly)
+                {
+                    object pane = Call(Client, "Attach", "pane", 80, 24, false, true)!;
+                    Call(Host, "StartRemote", Key, pane);
+                }
             }
 
-            public static async Task<Fixture> StartAsync(bool legacy = false, bool flowOnly = false)
+            public static async Task<Fixture> StartAsync(bool legacy = false, bool flowOnly = false, bool connectedOnly = false)
             {
-                Fixture fixture = new Fixture(legacy, flowOnly);
+                Fixture fixture = new Fixture(legacy, flowOnly, connectedOnly);
                 try
                 {
                     Task accepted = fixture.pipe.WaitForConnectionAsync();
@@ -483,7 +545,7 @@ namespace AgShell.App.Tests
                     await accepted.WaitAsync(Deadline);
                     fixture.StartPeer();
                     fixture.reading = fixture.ReadAsync();
-                    if (!legacy)
+                    if (!legacy && !connectedOnly)
                     {
                         await fixture.admitted.Task.WaitAsync(Deadline);
                         await Until(() => Equals(Call(fixture.Host, "ProcessId", fixture.Key), 123));
@@ -525,6 +587,7 @@ namespace AgShell.App.Tests
                             Daemon.GetType().GetField("id", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Daemon, "pane");
                             Daemon.GetType().GetMethod("Send", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new[] { peer, new LiveMessage { Op = "opened", Id = "pane", Found = true, Pid = 123 } });
                             admitted.TrySetResult();
+                            if (InitialOutput is string initial) Call(Daemon, "OnOutput", initial);
                         }
                         else if (message.Op == "type" && EncodedTypeShell is { } typedShell)
                             Call(Daemon, "QueueInput", peer!, message, typedShell, message.Data ?? string.Empty, true);

@@ -313,12 +313,18 @@ namespace AgShell.App
         /// </summary>
         public RemotePane Attach(string id, int columns, int rows, bool follow = false, bool borrowed = true)
         {
+            return AttachAdopted(id, columns, rows, follow, borrowed, null);
+        }
+
+        internal RemotePane AttachAdopted(string id, int columns, int rows, bool follow, bool borrowed, Action<RemotePane>? adopt)
+        {
             RemotePane pane = new RemotePane(this, id) { Borrowed = borrowed, Columns = columns, Rows = rows };
             lock (sync)
             {
                 panes[id] = pane;
             }
 
+            adopt?.Invoke(pane);
             Send(new LiveMessage { Op = "attach", FlowVersion = OutputFlow.Version, IoVersion = 1, Id = id, Cols = columns, Rows = rows, Follow = follow ? true : null, Managed = true });
             return pane;
         }
