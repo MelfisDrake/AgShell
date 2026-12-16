@@ -22,6 +22,10 @@ namespace AgShell.App.Tests
         public LiveConnectionLifetimeTests(ITestOutputHelper output)
         {
             this.output = output;
+            ThreadPool.GetMinThreads(out int workers, out _);
+            output.WriteLine("runtime={0}; processors={1}; workerMin={2}; threads={3}; queued={4}",
+                System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, Environment.ProcessorCount,
+                workers, ThreadPool.ThreadCount, ThreadPool.PendingWorkItemCount);
         }
 
         [Theory]
@@ -32,7 +36,7 @@ namespace AgShell.App.Tests
             using OwnedStream stream = new OwnedStream();
             using ManualResetEventSlim release = new ManualResetEventSlim();
             using CancellationTokenSource cancelConnect = new CancellationTokenSource();
-            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource entered = new TaskCompletionSource();
             TaskCompletionSource<object> adopted = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
             int starts = 0;
             Func<string, int, Stream> connect = (_, _) =>
@@ -158,11 +162,12 @@ namespace AgShell.App.Tests
             {
                 using OwnedStream stream = new OwnedStream();
                 using ManualResetEventSlim release = new ManualResetEventSlim();
-                TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using CancellationTokenSource cancelConnect = new CancellationTokenSource();
+                TaskCompletionSource entered = new TaskCompletionSource();
                 object client = New("LiveClient", (Func<string, int, Stream>)((_, _) =>
                 {
                     entered.TrySetResult();
-                    if (!release.Wait(Deadline)) { throw new TimeoutException(); }
+                    release.Wait(cancelConnect.Token);
                     return stream;
                 }));
                 Task<object?> connecting = Task.Run(() => Call(client, "Connect", "owned", TimeSpan.Zero));
@@ -185,6 +190,7 @@ namespace AgShell.App.Tests
                 finally
                 {
                     release.Set();
+                    cancelConnect.Cancel();
                     ((IDisposable)client).Dispose();
                     await connecting.WaitAsync(Deadline);
                 }
@@ -253,20 +259,31 @@ namespace AgShell.App.Tests
             finally { ((IDisposable)client).Dispose(); }
         }
 
-        [Fact]
-        public async Task LateRealPipeFromProductionOpenIsClosedWithoutSendingOpen()
+        [Theory]
+        [InlineData(0)]
+        [InlineData(3500)]
+        public async Task LateRealPipeFromProductionOpenIsClosedWithoutSendingOpen(int deliveryDelayMilliseconds)
         {
             string name = "agshell-fixture-" + Guid.NewGuid().ToString("N");
             using NamedPipeServerStream server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using ManualResetEventSlim release = new ManualResetEventSlim();
-            TaskCompletionSource<NamedPipeClientStream> reached = new TaskCompletionSource<NamedPipeClientStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenSource cancelConnect = new CancellationTokenSource();
+            TaskCompletionSource<NamedPipeClientStream> reached = new TaskCompletionSource<NamedPipeClientStream>();
             object? client = null;
             Func<string, int, Stream> connect = (_, timeout) =>
             {
                 NamedPipeClientStream candidate = (NamedPipeClientStream)App.GetType("AgShell.App.LiveClient")!.GetMethod("ConnectPipe", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new object[] { name, timeout })!;
-                reached.SetResult(candidate);
-                if (!release.Wait(Deadline)) { candidate.Dispose(); throw new TimeoutException(); }
-                return candidate;
+                try
+                {
+                    reached.SetResult(candidate);
+                    release.Wait(cancelConnect.Token);
+                    return candidate;
+                }
+                catch
+                {
+                    candidate.Dispose();
+                    throw;
+                }
             };
             object daemons = New("LiveDaemons", (Func<string, bool>)(_ => throw new InvalidOperationException("Unexpected daemon start")), connect);
             MethodInfo open = daemons.GetType().GetMethod("Open")!;
@@ -280,7 +297,9 @@ namespace AgShell.App.Tests
                 client = Field(pane, "client")!;
                 NamedPipeClientStream candidate = await reached.Task.WaitAsync(Deadline);
                 await accepted.WaitAsync(Deadline);
+                await Task.Delay(deliveryDelayMilliseconds);
                 Microsoft.Win32.SafeHandles.SafePipeHandle handle = candidate.SafePipeHandle;
+                Assert.False(handle.IsClosed);
                 Call(pane, "Detach");
                 release.Set();
                 Assert.Equal(0, await server.ReadAsync(new byte[1]).AsTask().WaitAsync(Deadline));
@@ -291,6 +310,7 @@ namespace AgShell.App.Tests
             finally
             {
                 release.Set();
+                cancelConnect.Cancel();
                 if (client is IDisposable owned) { owned.Dispose(); }
             }
         }

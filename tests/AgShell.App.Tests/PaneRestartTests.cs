@@ -244,9 +244,9 @@ namespace AgShell.App.Tests
             private readonly string neighbor;
             private readonly object neighborShell = new object();
             private readonly Dictionary<PaneKey, (object Shell, int Pid)> shells = new Dictionary<PaneKey, (object, int)>();
-            public readonly TaskCompletionSource<PaneRestart.Observation?> Captured = new TaskCompletionSource<PaneRestart.Observation?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            public readonly TaskCompletionSource Waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            public readonly TaskCompletionSource JobGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly TaskCompletionSource<PaneRestart.Observation?> Captured = new TaskCompletionSource<PaneRestart.Observation?>();
+            public readonly TaskCompletionSource Waiting = new TaskCompletionSource();
+            public readonly TaskCompletionSource JobGate = new TaskCompletionSource();
             public readonly List<string> Stopped = new List<string>();
             public readonly List<string> Started = new List<string>();
             public readonly List<string> Closed = new List<string>();

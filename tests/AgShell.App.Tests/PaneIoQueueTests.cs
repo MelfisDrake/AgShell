@@ -9,7 +9,7 @@ namespace AgShell.App.Tests
         public async Task BlockedPhysicalWriteHasFiniteAdmissionAndCoalescedRepaint()
         {
             using ManualResetEventSlim release = new ManualResetEventSlim();
-            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource entered = new TaskCompletionSource();
             ConcurrentQueue<string> written = new ConcurrentQueue<string>();
             ConcurrentQueue<(int, int, bool)> resized = new ConcurrentQueue<(int, int, bool)>();
             using PaneIoQueue queue = new PaneIoQueue(text =>
@@ -48,7 +48,7 @@ namespace AgShell.App.Tests
         public async Task CloseCancelsOnlyQueuedWorkAndKeepsActiveWorkCharged()
         {
             using ManualResetEventSlim release = new ManualResetEventSlim();
-            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource entered = new TaskCompletionSource();
             using PaneIoQueue queue = new PaneIoQueue(_ => { entered.TrySetResult(); Assert.True(release.Wait(TimeSpan.FromSeconds(10))); }, (_, _, _) => { });
             using PaneIoQueue other = new PaneIoQueue(_ => { }, (_, _, _) => { });
             try
